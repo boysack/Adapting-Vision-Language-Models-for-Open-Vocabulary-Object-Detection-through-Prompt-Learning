@@ -15,7 +15,7 @@ from ultralytics.models.yolo.yoloe.predict_vp import YOLOEVPSegPredictor
 
 from pycocotools.coco import COCO
 #from pycocotools.cocoeval import COCOeval
-from customcocoeval import CustomCOCOeval as COCOeval
+from customcocoeval_yoloe import CustomCOCOeval as COCOeval
 import glob
 
 # TODO: get parse_args out of val_tp_roboflow
