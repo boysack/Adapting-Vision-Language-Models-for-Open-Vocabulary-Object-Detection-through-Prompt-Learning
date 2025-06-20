@@ -23,6 +23,7 @@ from torch import nn
 from torchvision.ops.boxes import nms
 from transformers import AutoTokenizer, BertModel, BertTokenizer, RobertaModel, RobertaTokenizerFast
 
+from groundingdino.models.GroundingDINO.matcher import build_matcher
 from groundingdino.util import box_ops, get_tokenlizer
 from groundingdino.util.misc import (
     NestedTensor,
@@ -117,10 +118,8 @@ class GroundingDINOCoOp(nn.Module):
 
         # special tokens
         self.specical_tokens = self.tokenizer.convert_tokens_to_ids(["[CLS]", "[SEP]", ".", "?"])
-
-        # CoOp module
-        self.prompt_learner = PromptLearner(self)
         
+
         # prepare input projection layers
         if num_feature_levels > 1:
             num_backbone_outs = len(backbone.num_channels)
@@ -156,6 +155,9 @@ class GroundingDINOCoOp(nn.Module):
         self.backbone = backbone
         self.aux_loss = aux_loss
         self.box_pred_damping = box_pred_damping = None
+
+        # CoOp module (initialized here since gd need backbone and transformer obj)
+        self.prompt_learner = PromptLearner(self)
 
         self.iter_update = iter_update
         assert iter_update, "Why not iter_update?"
@@ -288,14 +290,9 @@ class GroundingDINOCoOp(nn.Module):
         #       text is encoded this way
         #           tokenizer("w1 w2 ... wn") -> [CLS] w1 w2 ... w3 [SEP]
         #           bert(**tokenized) -> bs, #tokens (max 195?), 768
-        #           encoded["last_hidden_state"] -> bs, #tokens (max 195?), d_model <- append here context
-        #           PROBLEM -> must extend even the attention masks and posision_ids
-
-        # get the lenght of every name of class
-        # TODO: remove the [CLS] and [SEP] from the counting, but add the dot after => -1
-        # TODO: discard the last one (spureous caption after the last dot)
+        #           self.feat_map(bert_output["last_hidden_state"]) -> bs, #tokens (max 195?), d_model <- APPEND HERE CTX
         
-        position_ids, text_self_attention_masks, encoded_text = self.prompt_learner(position_ids, text_self_attention_masks, encoded_text)
+        encoded_text, position_ids, text_self_attention_masks = self.prompt_learner(encoded_text, position_ids, text_self_attention_masks)
 
         if encoded_text.shape[1] > self.max_text_len:
             encoded_text = encoded_text[:, : self.max_text_len, :]
@@ -304,8 +301,6 @@ class GroundingDINOCoOp(nn.Module):
             text_self_attention_masks = text_self_attention_masks[
                 :, : self.max_text_len, : self.max_text_len
             ]
-
-        encoded_text, position_ids, text_self_attention_masks = self.prompt_learner(position_ids, text_self_attention_masks, encoded_text)
 
         text_dict = {
             "encoded_text": encoded_text,  # bs, 195, d_model
@@ -393,9 +388,8 @@ class GroundingDINOCoOp(nn.Module):
         ]
 
 
-@MODULE_BUILD_FUNCS.registe_with_name(module_name="groundingdino")
-def build_groundingdino(args):
-
+@MODULE_BUILD_FUNCS.registe_with_name(module_name="groundingdinocoop")
+def build_groundingdinocoop(args):
     backbone = build_backbone(args)
     transformer = build_transformer(args)
 
@@ -426,7 +420,58 @@ def build_groundingdino(args):
         max_text_len=args.max_text_len,
     )
 
-    return model
+    matcher = build_matcher(args)
+
+    # prepare weight dict
+    weight_dict = {'loss_ce': args.cls_loss_coef, 'loss_bbox': args.bbox_loss_coef}
+    weight_dict['loss_giou'] = args.giou_loss_coef
+    clean_weight_dict_wo_dn = copy.deepcopy(weight_dict)
+
+    
+
+    clean_weight_dict = copy.deepcopy(weight_dict)
+
+    # TODO this is a hack
+    if args.aux_loss:
+        aux_weight_dict = {}
+        for i in range(args.dec_layers - 1):
+            aux_weight_dict.update({k + f'_{i}': v for k, v in clean_weight_dict.items()})
+        weight_dict.update(aux_weight_dict)
+
+    if args.two_stage_type != 'no':
+        interm_weight_dict = {}
+        try:
+            no_interm_box_loss = args.no_interm_box_loss
+        except:
+            no_interm_box_loss = False
+        _coeff_weight_dict = {
+            'loss_ce': 1.0,
+            'loss_bbox': 1.0 if not no_interm_box_loss else 0.0,
+            'loss_giou': 1.0 if not no_interm_box_loss else 0.0,
+        }
+        try:
+            interm_loss_coef = args.interm_loss_coef
+        except:
+            interm_loss_coef = 1.0
+        interm_weight_dict.update({k + f'_interm': v * interm_loss_coef * _coeff_weight_dict[k] for k, v in clean_weight_dict_wo_dn.items()})
+        weight_dict.update(interm_weight_dict)
+
+    # losses = ['labels', 'boxes', 'cardinality']
+    losses = ['labels', 'boxes']
+
+    criterion = SetCriterion(matcher=matcher, weight_dict=weight_dict,
+                             focal_alpha=args.focal_alpha, focal_gamma=args.focal_gamma,losses=losses
+                             )
+    criterion.to(args.device)
+
+    # TODO: for now hardcoded, choose where to put this argument
+    #       in Open-GroundingDino is put inside the main script, after the dataset have been opened
+    args.coco_val_path = "/home/ubuntu/claudio/GroundingDINO/datasets/actions-zzid2-zb1hq-fsod-amih-1/valid/_annotations.coco.json"
+
+    # TODO: the PostProcess, in the way has been modified by me, require the coco_api as argument => find a way to avoid this issue
+    #postprocessors = {'bbox': PostProcess(num_select=args.num_select, text_encoder_type=args.text_encoder_type, nms_iou_threshold=args.nms_iou_threshold, args=args)}
+
+    return model, criterion#, postprocessors
 
 """
     cfg.TRAINER.COOP = CN()
@@ -587,6 +632,7 @@ class PromptLearnerOld(nn.Module):
 class PromptLearner(nn.Module):
     # TODO: add configuration managing
     def __init__(self, grouondingdino):
+        super().__init__()
         # number of context words to use
         #n_ctx = cfg.TRAINER.COOP.N_CTX # 16
         n_ctx = 16
@@ -594,12 +640,11 @@ class PromptLearner(nn.Module):
         #ctx_init = cfg.TRAINER.COOP.CTX_INIT # ""
         # TODO: check how to insert the init in the config
         ctx_init = ""
-        dtype = grouondingdino.dtype
         # dimension of final layer of text encoder
         #ctx_dim = clip_model.ln_final.weight.shape[0]
-        ctx_dim = grouondingdino.d_model
+        ctx_dim = grouondingdino.hidden_dim
         #clip_imsize = clip_model.visual.input_resolution
-        clip_imsize = grouondingdino.backbone.pretrain_img_size # works with swin, not sure resnet
+        #clip_imsize = grouondingdino.backbone.pretrain_img_size # works with swin, not sure resnet
         
         # TODO: missing, try to find a way to insert this check
         #cfg_imsize = cfg.INPUT.SIZE[0]
@@ -629,21 +674,20 @@ class PromptLearner(nn.Module):
                 ctx_vectors = torch.empty(n_cls, n_ctx, ctx_dim, dtype=dtype)
             else:
                 print("Initializing a generic context")
-                # TODO: batch size missing -> should be bs, #tokens, d_model
-                #ctx_vectors = torch.empty(n_ctx, ctx_dim, dtype=dtype)
-                ctx_vectors = torch.empty(1, n_ctx, ctx_dim, dtype=dtype)
+                ctx_vectors = torch.empty(n_ctx, ctx_dim)
             nn.init.normal_(ctx_vectors, std=0.02)
             prompt_prefix = " ".join(["X"] * n_ctx)
 
         print(f'Initial context: "{prompt_prefix}"')
         print(f"Number of context words (tokens): {n_ctx}")
 
+        # TODO: to device
         self.ctx = nn.Parameter(ctx_vectors)  # to be optimized
 
         self.n_ctx = n_ctx
         self.class_token_position = "end" #cfg.TRAINER.COOP.CLASS_TOKEN_POSITION
 
-    def forward(self, position_ids, self_attention_mask, embeddings):
+    def forward(self, embeddings, position_ids, self_attention_mask):
         """
         position_ids -> passed by groundingdino, it is useful to check wheather a token is a dot or another token
                             e.g. "one . two . three ." -> pos_ids = [0, 0, 1, 0, 1, 0, 1, 0] 
@@ -651,52 +695,426 @@ class PromptLearner(nn.Module):
                                     - here we suppose that every word is tokenized in one single token, which is not guaranteed in the tokenizer used by GD
         """
         ctx = self.ctx
-        # this doesn't work in the current implementation
-        if ctx.dim() == 2:
-            ctx = ctx.unsqueeze(0).expand(self.n_cls, -1, -1)
+
+        # TODO: check if needed (to reconstruct a proper tensor to return back)
+        batch_size = embeddings.shape[0]
 
         cls_emb = embeddings[0, 0, :].unsqueeze(0)  # (1, dim)
         sep_emb = embeddings[0, -1, :].unsqueeze(0)  # (1, dim)
         embeddings = embeddings[0, 1:-1, :]  # (seq_len-2, dim)
-        position_ids = position_ids[1:-1]  # (seq_len-2,)
-        self_attention_mask = self_attention_mask[0, 1:-1, 1:-1] # (seq_len-2, seq_len-2)
+        position_ids = position_ids[0, 1:-1]  # (seq_len-2,)
 
         # Find indices where position_ids == 0
         zero_indices = (position_ids == 0).nonzero(as_tuple=True)[0]
 
         # Prepare list to collect new embedding chunks
-        new_embeddings = []
+        new_embeddings = torch.empty((0, embeddings.shape[1])).to(embeddings.device)
         new_position_ids = []
-        new_attention_mask = []
+        
+        # Create a binary attention mask of shape [ctx.shape[0]*len(zero_indices)+len(position_ids), ctx.shape[0]*len(zero_indices)+len(position_ids)]
+        total_ctx_tokens = ctx.shape[0] * len(zero_indices)
+        total_tokens = total_ctx_tokens + len(position_ids) + 2 # [CLS] and [SEP] tokens
+        new_attention_mask = torch.zeros((total_tokens, total_tokens), dtype=torch.bool, device=embeddings.device)
+        new_attention_mask[0,0] = True
+        new_attention_mask[-1,-1] = True
+        prev = 1
         for i, z_idx in enumerate(zero_indices):
-            new_embeddings.append(ctx)
+            new_embeddings = torch.cat((new_embeddings, ctx), dim=0)
             if i != len(zero_indices)-1:
                 next_z_idx = zero_indices[i+1]
             else:
-                next_z_idx = len(zero_indices)
+                next_z_idx = len(position_ids)
 
-            new_embeddings.append(embeddings[z_idx: next_z_idx, :])
+            new_embeddings = torch.cat((new_embeddings, embeddings[z_idx: next_z_idx, :]), dim=0)
 
-            new_position_ids.append(position_ids[z_idx:next_z_idx])
-            last_p_id = position_ids[next_z_idx-1]
-            new_position_ids.append([last_p_id+i+1 for i in range(ctx.shape[0])])
+            new_position_ids.extend([i for i in range(ctx.shape[0]+(next_z_idx-z_idx))])
 
-            new_attention_mask.append(self_attention_mask[:, z_idx:next_z_idx])
-            new_attention_mask.append(self_attention_mask[:, next_z_idx-1].unsqueeze(1).expand(-1, ctx.shape[0]))
-            
+            final = prev + (next_z_idx-z_idx) + ctx.shape[0]
+            # Fill the square between [prev, prev] to [final, final] with True values
+            new_attention_mask[prev:final, prev:final] = True
+            prev = final
 
-        # Concatenate all chunks along dim=0
-        embeddings = torch.cat([cls_emb, new_embeddings, sep_emb], dim=0)
-        position_ids = torch.cat([0, new_position_ids, 0])
+        # Concatenate all chunks along dim=0 and add batch_size dimension
+        embeddings = torch.cat((cls_emb, new_embeddings, sep_emb), dim=0).unsqueeze(0).expand(batch_size, -1, -1) # shape [batch_size, seq_len, d_model]
+        position_ids = torch.tensor([0] + new_position_ids + [0], device=position_ids.device).unsqueeze(0).expand(batch_size, -1)  # shape [batch_size, seq_len]
         
-        # Prepare column tensors for attention mask
-        seq_len = sum([chunk.shape[1] if chunk.dim() > 1 else chunk.shape[0] for chunk in new_attention_mask])
-        first_col = torch.zeros(seq_len, 1, dtype=torch.bool, device=self_attention_mask.device)
-        first_col[0, 0] = True
-        last_col = torch.zeros(seq_len, 1, dtype=torch.bool, device=self_attention_mask.device)
-        last_col[-1, 0] = True
-
-        self_attention_mask = torch.cat([first_col, torch.cat(new_attention_mask, dim=1), last_col], dim=1)
-
+        self_attention_mask = new_attention_mask.unsqueeze(0).expand(batch_size, -1, -1) # shape [batch_size, seq_len, seq_len]
 
         return embeddings, position_ids, self_attention_mask
+    
+
+class SetCriterion(nn.Module):
+    def __init__(self, matcher, weight_dict, focal_alpha,focal_gamma, losses):
+        """ Create the criterion.
+        Parameters:
+            matcher: module able to compute a matching between targets and proposals
+            weight_dict: dict containing as key the names of the losses and as values their relative weight.
+            losses: list of all the losses to be applied. See get_loss for list of available losses.
+            focal_alpha: alpha in Focal Loss
+        """
+        super().__init__()
+        self.matcher = matcher
+        self.weight_dict = weight_dict
+        self.losses = losses
+        self.focal_alpha = focal_alpha
+        self.focal_gamma= focal_gamma
+
+    @torch.no_grad()
+    def loss_cardinality(self, outputs, targets, indices, num_boxes):
+        """ Compute the cardinality error, ie the absolute error in the number of predicted non-empty boxes
+        This is not really a loss, it is intended for logging purposes only. It doesn't propagate gradients
+        """
+
+        pred_logits = outputs['pred_logits']
+        device = pred_logits.device
+        tgt_lengths = torch.as_tensor([len(v["labels"]) for v in targets], device=device)
+        # Count the number of predictions that are NOT "no-object" (which is the last class)
+        card_pred = (pred_logits.argmax(-1) != pred_logits.shape[-1] - 1).sum(1)
+        card_err = F.l1_loss(card_pred.float(), tgt_lengths.float())
+        losses = {'cardinality_error': card_err}
+        return losses
+
+    def loss_boxes(self, outputs, targets, indices, num_boxes):
+        """Compute the losses related to the bounding boxes, the L1 regression loss and the GIoU loss
+           targets dicts must contain the key "boxes" containing a tensor of dim [nb_target_boxes, 4]
+           The target boxes are expected in format (center_x, center_y, w, h), normalized by the image size.
+        """
+        assert 'pred_boxes' in outputs
+        idx = self._get_src_permutation_idx(indices)
+        src_boxes = outputs['pred_boxes'][idx]
+        target_boxes = torch.cat([t['boxes'][i] for t, (_, i) in zip(targets, indices)], dim=0)
+
+        loss_bbox = F.l1_loss(src_boxes, target_boxes, reduction='none')
+
+        losses = {}
+        losses['loss_bbox'] = loss_bbox.sum() / num_boxes
+
+        loss_giou = 1 - torch.diag(box_ops.generalized_box_iou(
+            box_ops.box_cxcywh_to_xyxy(src_boxes),
+            box_ops.box_cxcywh_to_xyxy(target_boxes)))
+        losses['loss_giou'] = loss_giou.sum() / num_boxes
+
+        # calculate the x,y and h,w loss
+        with torch.no_grad():
+            losses['loss_xy'] = loss_bbox[..., :2].sum() / num_boxes
+            losses['loss_hw'] = loss_bbox[..., 2:].sum() / num_boxes
+
+
+        return losses
+
+
+    def token_sigmoid_binary_focal_loss(self, outputs, targets, indices, num_boxes):
+        pred_logits=outputs['pred_logits']
+        new_targets=outputs['one_hot'].to(pred_logits.device)
+        text_mask=outputs['text_mask']
+
+        assert (new_targets.dim() == 3)
+        assert (pred_logits.dim() == 3)  # batch x from x to
+        
+        bs, n, _ = pred_logits.shape
+        alpha=self.focal_alpha
+        gamma=self.focal_gamma
+        if text_mask is not None:
+            # ODVG: each sample has different mask 
+            text_mask = text_mask.repeat(1, pred_logits.size(1)).view(outputs['text_mask'].shape[0],-1,outputs['text_mask'].shape[1])
+            pred_logits = torch.masked_select(pred_logits, text_mask)
+            new_targets = torch.masked_select(new_targets, text_mask)
+
+        new_targets=new_targets.float()
+        p = torch.sigmoid(pred_logits)
+        ce_loss = F.binary_cross_entropy_with_logits(pred_logits, new_targets, reduction="none")
+        p_t = p * new_targets + (1 - p) * (1 - new_targets)
+        loss = ce_loss * ((1 - p_t) ** gamma)
+
+        if alpha >= 0:
+            alpha_t = alpha * new_targets + (1 - alpha) * (1 - new_targets)
+            loss = alpha_t * loss
+
+        total_num_pos=0
+        for batch_indices in indices:
+            total_num_pos += len(batch_indices[0])
+        num_pos_avg_per_gpu = max(total_num_pos , 1.0)
+        loss=loss.sum()/num_pos_avg_per_gpu
+        
+        losses = {'loss_ce': loss}
+        return losses
+
+
+    def _get_src_permutation_idx(self, indices):
+        # permute predictions following indices
+        batch_idx = torch.cat([torch.full_like(src, i) for i, (src, _) in enumerate(indices)])
+        src_idx = torch.cat([src for (src, _) in indices])
+        return batch_idx, src_idx
+
+    def _get_tgt_permutation_idx(self, indices):
+        # permute targets following indices
+        batch_idx = torch.cat([torch.full_like(tgt, i) for i, (_, tgt) in enumerate(indices)])
+        tgt_idx = torch.cat([tgt for (_, tgt) in indices])
+        return batch_idx, tgt_idx
+
+    def get_loss(self, loss, outputs, targets, indices, num_boxes, **kwargs):
+        loss_map = {
+            'labels': self.token_sigmoid_binary_focal_loss,
+            'cardinality': self.loss_cardinality,
+            'boxes': self.loss_boxes,
+        }
+        assert loss in loss_map, f'do you really want to compute {loss} loss?'
+        return loss_map[loss](outputs, targets, indices, num_boxes, **kwargs)
+
+    def forward(self, outputs, targets, cat_list, caption, return_indices=False):
+        """ This performs the loss computation.
+        Parameters:
+             outputs: dict of tensors, see the output specification of the model for the format
+             targets: list of dicts, such that len(targets) == batch_size.
+                      The expected keys in each dict depends on the losses applied, see each loss' doc
+            
+             return_indices: used for vis. if True, the layer0-5 indices will be returned as well.
+        """
+        device=next(iter(outputs.values())).device
+        one_hot = torch.zeros(outputs['pred_logits'].size(),dtype=torch.int64) # torch.Size([bs, 900, 256])
+        token = outputs['token'] 
+        
+        label_map_list = []
+        indices = []
+        for j in range(len(cat_list)): # bs
+            label_map=[]
+            for i in range(len(cat_list[j])):
+                label_id=torch.tensor([i])
+                per_label=create_positive_map(token[j], label_id, cat_list[j], caption[j])
+                label_map.append(per_label)
+            label_map=torch.stack(label_map,dim=0).squeeze(1)
+            label_map_list.append(label_map)
+        for j in range(len(cat_list)): # bs
+            for_match = {
+                "pred_logits" : outputs['pred_logits'][j].unsqueeze(0),
+                "pred_boxes" : outputs['pred_boxes'][j].unsqueeze(0)
+            }
+            inds = self.matcher(for_match, [targets[j]], label_map_list[j])
+            indices.extend(inds)
+        # indices : A list of size batch_size, containing tuples of (index_i, index_j) where:
+        # - index_i is the indices of the selected predictions (in order)
+        # - index_j is the indices of the corresponding selected targets (in order)
+
+        # import pdb; pdb.set_trace()
+        tgt_ids = [v["labels"].cpu() for v in targets]
+        # len(tgt_ids) == bs
+        for i in range(len(indices)):
+            tgt_ids[i]=tgt_ids[i][indices[i][1]]
+            one_hot[i,indices[i][0]] = label_map_list[i][tgt_ids[i]].to(torch.long)
+        outputs['one_hot'] = one_hot
+        if return_indices:
+            indices0_copy = indices
+            indices_list = []
+
+        # Compute the average number of target boxes accross all nodes, for normalization purposes
+        num_boxes_list = [len(t["labels"]) for t in targets]
+        num_boxes = sum(num_boxes_list)
+        num_boxes = torch.as_tensor([num_boxes], dtype=torch.float, device=device)
+        if is_dist_avail_and_initialized():
+            torch.distributed.all_reduce(num_boxes)
+        num_boxes = torch.clamp(num_boxes / get_world_size(), min=1).item()
+
+        # Compute all the requested losses
+        losses = {}
+        for loss in self.losses:
+            losses.update(self.get_loss(loss, outputs, targets, indices, num_boxes))
+
+        # In case of auxiliary losses, we repeat this process with the output of each intermediate layer.
+        if 'aux_outputs' in outputs:
+            for idx, aux_outputs in enumerate(outputs['aux_outputs']):
+                indices = []
+                for j in range(len(cat_list)): # bs
+                    aux_output_single = {
+                        'pred_logits' : aux_outputs['pred_logits'][j].unsqueeze(0),
+                        'pred_boxes': aux_outputs['pred_boxes'][j].unsqueeze(0)
+                    }
+                    inds = self.matcher(aux_output_single, [targets[j]], label_map_list[j])
+                    indices.extend(inds)
+                one_hot_aux = torch.zeros(outputs['pred_logits'].size(),dtype=torch.int64)
+                tgt_ids = [v["labels"].cpu() for v in targets]
+                for i in range(len(indices)):
+                    tgt_ids[i]=tgt_ids[i][indices[i][1]]
+                    one_hot_aux[i,indices[i][0]] = label_map_list[i][tgt_ids[i]].to(torch.long)
+                aux_outputs['one_hot'] = one_hot_aux
+                aux_outputs['text_mask'] = outputs['text_mask']
+                if return_indices:
+                    indices_list.append(indices)
+                for loss in self.losses:
+                    kwargs = {}
+                    l_dict = self.get_loss(loss, aux_outputs, targets, indices, num_boxes, **kwargs)                
+                    l_dict = {k + f'_{idx}': v for k, v in l_dict.items()}
+                    losses.update(l_dict)
+
+        # interm_outputs loss
+        if 'interm_outputs' in outputs:
+            interm_outputs = outputs['interm_outputs']
+            indices = []
+            for j in range(len(cat_list)): # bs
+                interm_output_single = {
+                    'pred_logits' : interm_outputs['pred_logits'][j].unsqueeze(0),
+                    'pred_boxes': interm_outputs['pred_boxes'][j].unsqueeze(0)
+                }
+                inds = self.matcher(interm_output_single, [targets[j]], label_map_list[j])
+                indices.extend(inds)
+            one_hot_aux = torch.zeros(outputs['pred_logits'].size(),dtype=torch.int64)
+            tgt_ids = [v["labels"].cpu() for v in targets]
+            for i in range(len(indices)):
+                tgt_ids[i]=tgt_ids[i][indices[i][1]]
+                one_hot_aux[i,indices[i][0]] = label_map_list[i][tgt_ids[i]].to(torch.long)
+            interm_outputs['one_hot'] = one_hot_aux
+            interm_outputs['text_mask'] = outputs['text_mask']
+            if return_indices:
+                indices_list.append(indices)
+            for loss in self.losses:
+                kwargs = {}
+                l_dict = self.get_loss(loss, interm_outputs, targets, indices, num_boxes, **kwargs)
+                l_dict = {k + f'_interm': v for k, v in l_dict.items()}
+                losses.update(l_dict)
+
+        if return_indices:
+            indices_list.append(indices0_copy)
+            return losses, indices_list
+
+        return losses
+
+
+class PostProcess(nn.Module):
+    """ This module converts the model's output into the format expected by the coco api"""
+    def __init__(self, num_select=100, coco_api=None, text_encoder_type='text_encoder_type', nms_iou_threshold=-1,args=None) -> None:
+        super().__init__()
+        self.num_select = num_select
+        self.tokenizer = get_tokenlizer.get_tokenlizer(text_encoder_type)
+        assert coco_api is not None
+        category_dict = coco_api.dataset['categories']
+        cat_list = [item['name'] for item in category_dict]
+        
+        caption = " . ".join(cat_list) + ' .'
+        tokenized = self.tokenizer(caption, padding="longest", return_tensors="pt")
+        label_list = torch.arange(len(cat_list))
+        pos_map=create_positive_map(tokenized,label_list,cat_list,caption)
+        # build a mapping from label_id to pos_map
+        """ 
+        if args.use_coco_eval:
+            id_map = {0: 1, 1: 2, 2: 3, 3: 4, 4: 5, 5: 6, 6: 7, 7: 8, 8: 9, 9: 10, 10: 11, 11: 13, 12: 14, 13: 15, 14: 16, 15: 17, 16: 18, 17: 19, 18: 20, 19: 21, 20: 22, 21: 23, 22: 24, 23: 25, 24: 27, 25: 28, 26: 31, 27: 32, 28: 33, 29: 34, 30: 35, 31: 36, 32: 37, 33: 38, 34: 39, 35: 40, 36: 41, 37: 42, 38: 43, 39: 44, 40: 46,
+                    41: 47, 42: 48, 43: 49, 44: 50, 45: 51, 46: 52, 47: 53, 48: 54, 49: 55, 50: 56, 51: 57, 52: 58, 53: 59, 54: 60, 55: 61, 56: 62, 57: 63, 58: 64, 59: 65, 60: 67, 61: 70, 62: 72, 63: 73, 64: 74, 65: 75, 66: 76, 67: 77, 68: 78, 69: 79, 70: 80, 71: 81, 72: 82, 73: 84, 74: 85, 75: 86, 76: 87, 77: 88, 78: 89, 79: 90}
+            new_pos_map = torch.zeros((91, 256))
+            for k, v in id_map.items():
+                new_pos_map[v] = pos_map[k]
+            pos_map=new_pos_map
+
+
+        self.positive_map = pos_map 
+        """
+
+        # used for roboflow class mapping (ignore 0)
+        new_pos_map = torch.zeros((pos_map.shape[0]+1, 256))
+        for i in range(pos_map.shape[0]):
+            new_pos_map[i+1] = pos_map[i] # XXX: leave 0 to 0 class, ignoring it (?)
+        
+        
+        self.positive_map = new_pos_map
+        self.nms_iou_threshold=nms_iou_threshold
+
+    @torch.no_grad()
+    def forward(self, outputs, target_sizes, not_to_xyxy=False, test=False):
+        """ Perform the computation
+        Parameters:
+            outputs: raw outputs of the model
+            target_sizes: tensor of dimension [batch_size x 2] containing the size of each images of the batch
+                          For evaluation, this must be the original image size (before any data augmentation)
+                          For visualization, this should be the image size after data augment, but before padding
+        """
+        num_select = self.num_select
+        out_logits, out_bbox = outputs['pred_logits'], outputs['pred_boxes']
+
+
+        prob_to_token = out_logits.sigmoid()
+        pos_maps = self.positive_map.to(prob_to_token.device)
+        for label_ind in range(len(pos_maps)):
+            if pos_maps[label_ind].sum() != 0:
+                pos_maps[label_ind]=pos_maps[label_ind]/pos_maps[label_ind].sum()
+
+        prob_to_label = prob_to_token @ pos_maps.T
+
+        assert len(out_logits) == len(target_sizes)
+        assert target_sizes.shape[1] == 2
+
+        prob = prob_to_label
+        topk_values, topk_indexes = torch.topk(prob.view(prob.shape[0], -1), num_select, dim=1)
+        scores = topk_values
+        topk_boxes = torch.div(topk_indexes, prob.shape[2], rounding_mode='trunc')
+        labels = topk_indexes % prob.shape[2]
+        if not_to_xyxy:
+            boxes = out_bbox
+        else:
+            boxes = box_ops.box_cxcywh_to_xyxy(out_bbox)
+
+        # if test:
+        #     assert not not_to_xyxy
+        #     boxes[:,:,2:] = boxes[:,:,2:] - boxes[:,:,:2]
+        boxes = torch.gather(boxes, 1, topk_boxes.unsqueeze(-1).repeat(1,1,4))
+        
+        # and from relative [0, 1] to absolute [0, height] coordinates
+        img_h, img_w = target_sizes.unbind(1)
+        scale_fct = torch.stack([img_w, img_h, img_w, img_h], dim=1)
+        boxes = boxes * scale_fct[:, None, :]
+
+        if self.nms_iou_threshold > 0:
+            item_indices = [nms(b, s, iou_threshold=self.nms_iou_threshold) for b,s in zip(boxes, scores)]
+
+            results = [{'scores': s[i], 'labels': l[i], 'boxes': b[i]} for s, l, b, i in zip(scores, labels, boxes, item_indices)]
+        else:
+            results = [{'scores': s, 'labels': l, 'boxes': b} for s, l, b in zip(scores, labels, boxes)]
+
+        # TODO: isn't this making useless the nms?
+        results = [{'scores': s, 'labels': l, 'boxes': b} for s, l, b in zip(scores, labels, boxes)]
+        return results
+
+def create_positive_map(tokenized, tokens_positive,cat_list,caption):
+    """construct a map such that positive_map[i,j] = True iff box i is associated to token j"""
+    positive_map = torch.zeros((len(tokens_positive), 256), dtype=torch.float)
+
+    for j,label in enumerate(tokens_positive):
+
+        start_ind = caption.find(cat_list[label])
+        end_ind = start_ind + len(cat_list[label]) - 1
+        beg_pos = tokenized.char_to_token(start_ind)
+        try:
+            end_pos = tokenized.char_to_token(end_ind)
+        except:
+            end_pos = None
+        if end_pos is None:
+            try:
+                end_pos = tokenized.char_to_token(end_ind - 1)
+                if end_pos is None:
+                    end_pos = tokenized.char_to_token(end_ind - 2)
+            except:
+                end_pos = None
+        # except Exception as e:
+        #     print("beg:", beg, "end:", end)
+        #     print("token_positive:", tokens_positive)
+        #     # print("beg_pos:", beg_pos, "end_pos:", end_pos)
+        #     raise e
+        # if beg_pos is None:
+        #     try:
+        #         beg_pos = tokenized.char_to_token(beg + 1)
+        #         if beg_pos is None:
+        #             beg_pos = tokenized.char_to_token(beg + 2)
+        #     except:
+        #         beg_pos = None
+        # if end_pos is None:
+        #     try:
+        #         end_pos = tokenized.char_to_token(end - 2)
+        #         if end_pos is None:
+        #             end_pos = tokenized.char_to_token(end - 3)
+        #     except:
+        #         end_pos = None
+        if beg_pos is None or end_pos is None:
+            continue
+        if beg_pos < 0 or end_pos < 0:
+            continue
+        if beg_pos > end_pos:
+            continue
+        # assert beg_pos is not None and end_pos is not None
+        positive_map[j,beg_pos: end_pos + 1].fill_(1)
+    return positive_map 
