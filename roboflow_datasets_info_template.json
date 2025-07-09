@@ -1,0 +1,125 @@
+{
+    "datasets": [
+        {
+            "workspace": "rf20-vl-fsod",
+            "project": "x-ray-id-zfisb-fsod-dyjv",
+            "version": "1",
+            "format": "coco"
+        },
+        {
+            "workspace": "rf20-vl-fsod",
+            "project": "aquarium-combined-fsod-gjvb",
+            "version": "2",
+            "format": "coco"
+        },
+        {
+            "workspace": "rf20-vl-fsod",
+            "project": "flir-camera-objects-fsod-tdqp",
+            "version": "1",
+            "format": "coco"
+        },
+        {
+            "workspace": "rf20-vl-fsod",
+            "project": "gwhd2021-fsod-atsv",
+            "version": "2",
+            "format": "coco"
+        },
+        {
+            "workspace": "rf20-vl-fsod",
+            "project": "new-defects-in-wood-uewd1-fsod-tffp",
+            "version": "1",
+            "format": "coco"
+        },
+        {
+            "workspace": "rf20-vl-fsod",
+            "project": "the-dreidel-project-anzyr-fsod-zejm",
+            "version": "2",
+            "format": "coco"
+        },
+        {
+            "workspace": "rf20-vl-fsod",
+            "project": "actions-zzid2-zb1hq-fsod-amih",
+            "version": "1",
+            "format": "coco"
+        },
+        {
+            "workspace": "rf20-vl-fsod",
+            "project": "wildfire-smoke-fsod-myxt",
+            "version": "1",
+            "format": "coco"
+        },
+        {
+            "workspace": "rf20-vl-fsod",
+            "project": "soda-bottles-fsod-haga",
+            "version": "1",
+            "format": "coco"
+        },
+        {
+            "workspace": "rf20-vl-fsod",
+            "project": "lacrosse-object-detection-fsod-uxkt",
+            "version": "1",
+            "format": "coco"
+        },
+        {
+            "workspace": "rf20-vl-fsod",
+            "project": "recode-waste-czvmg-fsod-yxsw",
+            "version": "1",
+            "format": "coco"
+        },
+        {
+            "workspace": "rf20-vl-fsod",
+            "project": "trail-camera-fsod-egos",
+            "version": "1",
+            "format": "coco"
+        },
+        {
+            "workspace": "rf20-vl-fsod",
+            "project": "defect-detection-yjplx-fxobh-fsod-amdi",
+            "version": "1",
+            "format": "coco"
+        },
+        {
+            "workspace": "rf20-vl-fsod",
+            "project": "wb-prova-stqnm-fsod-rbvg",
+            "version": "2",
+            "format": "coco"
+        },
+        {
+            "workspace": "rf20-vl-fsod",
+            "project": "orionproducts-vtl2z-fsod-puhv",
+            "version": "2",
+            "format": "coco"
+        },
+        {
+            "workspace": "rf20-vl-fsod",
+            "project": "water-meter-jbktv-7vz5k-fsod-ftoz",
+            "version": "1",
+            "format": "coco"
+        },
+        {
+            "workspace": "rf20-vl-fsod",
+            "project": "paper-parts-fsod-rmrg",
+            "version": "1",
+            "format": "coco"
+        },
+        {
+            "workspace": "rf20-vl-fsod",
+            "project": "aerial-airport-7ap9o-fsod-ddgc",
+            "version": "1",
+            "format": "coco"
+        },
+        {
+            "workspace": "rf20-vl-fsod",
+            "project": "dentalai-i4clz-fsod-fsuo",
+            "version": "1",
+            "format": "coco"
+        },
+        {
+            "workspace": "rf20-vl-fsod",
+            "project": "all-elements-fsod-mebv",
+            "version": "1",
+            "format": "coco"
+        }
+    ],
+    "key": ""
+}

@@ -196,3 +196,5 @@ cython_debug/
 # CUSTOM
 
 benchmark
+datasets
+roboflow_datasets_info.json
