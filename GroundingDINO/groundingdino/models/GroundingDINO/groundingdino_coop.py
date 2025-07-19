@@ -14,6 +14,7 @@
 # Modified from Deformable DETR (https://github.com/fundamentalvision/Deformable-DETR)
 # Copyright (c) 2020 SenseTime. All Rights Reserved.
 # ------------------------------------------------------------------------
+
 import copy
 from typing import List
 
@@ -45,9 +46,9 @@ from .bertwarper import (
     generate_masks_with_special_tokens,
     generate_masks_with_special_tokens_and_transfer_map,
 )
+
 from .transformer import build_transformer
 from .utils import MLP, ContrastiveEmbed, sigmoid_focal_loss
-
 
 class GroundingDINOCoOp(nn.Module):
     """This is the Cross-Attention Detector module that performs object detection"""
@@ -76,9 +77,12 @@ class GroundingDINOCoOp(nn.Module):
         sub_sentence_present=True,
         max_text_len=256,
 
+        # CoOp parameters
         n_ctx=4,
         ctx_init="",
-        csc=False   # class-specific context
+        csc=False,   # class-specific context
+        prompt_learner_level="before_text",
+        initialize_from_unused=True
     ):
         """Initializes the model.
         Parameters:
@@ -94,9 +98,7 @@ class GroundingDINOCoOp(nn.Module):
         self.hidden_dim = hidden_dim = transformer.d_model
         self.num_feature_levels = num_feature_levels
         self.nheads = nheads
-        # TODO: remember changes to this line
-        self.max_text_len = 256 # <- original code
-        #self.max_text_len = max_text_len
+        self.max_text_len = 256
         self.sub_sentence_present = sub_sentence_present
 
         # setting query dim
@@ -115,6 +117,27 @@ class GroundingDINOCoOp(nn.Module):
         self.bert = get_tokenlizer.get_pretrained_language_model(text_encoder_type)
         self.bert.pooler.dense.weight.requires_grad_(False)
         self.bert.pooler.dense.bias.requires_grad_(False)
+
+        # add learnable special tokens to correctly tokenize the captions
+        special_tokens = {"additional_special_tokens": [f"[unused{i}]" for i in range(999)]}
+        self.tokenizer.add_special_tokens(special_tokens)
+
+        # CoOp module
+        self.n_ctx = n_ctx
+        self.ctx_init = ctx_init
+        self.csc = csc
+        self.prompt_learner_level = prompt_learner_level
+
+        # used to initialize the prompt learner with the mean norm of the word_embeddings
+        """ with torch.no_grad():
+            token_embeds = self.bert.embeddings.word_embeddings.weight
+            average_norm = token_embeds.norm(dim=1).mean() 
+        self.prompt_learner = PromptLearner(self, n_ctx, ctx_init, self.bert.embeddings.word_embeddings.weight.shape[1], des_norm = average_norm)
+        """
+        
+        ctx_dim = self.bert.config.hidden_size if prompt_learner_level == "before_text" else self.hidden_dim
+        self.prompt_learner = PromptLearner(n_ctx, ctx_dim, prompt_learner_level, ctx_init, self.tokenizer, self.bert.embeddings, initialize_from_unused=initialize_from_unused)
+
         self.bert = BertModelWarper(bert_model=self.bert)
         
         self.feat_map = nn.Linear(self.bert.config.hidden_size, self.hidden_dim, bias=True)
@@ -124,7 +147,6 @@ class GroundingDINOCoOp(nn.Module):
 
         # special tokens
         self.specical_tokens = self.tokenizer.convert_tokens_to_ids(["[CLS]", "[SEP]", ".", "?"])
-        
 
         # prepare input projection layers
         if num_feature_levels > 1:
@@ -161,12 +183,6 @@ class GroundingDINOCoOp(nn.Module):
         self.backbone = backbone
         self.aux_loss = aux_loss
         self.box_pred_damping = box_pred_damping = None
-
-        # CoOp module (initialized here since gd need backbone and transformer obj)
-        self.n_ctx = n_ctx
-        self.ctx_init = ctx_init
-        self.csc = csc
-        self.prompt_learner = PromptLearner(self)
 
         self.iter_update = iter_update
         assert iter_update, "Why not iter_update?"
@@ -255,8 +271,11 @@ class GroundingDINOCoOp(nn.Module):
         """
         if targets is None:
             captions = kw["captions"]
+            captions = self.add_ctx_tokens_to_captions(captions)
         else:
+            # TODO: check what happend in this case
             captions = [t["caption"] for t in targets]
+            #captions = self.add_ctx_tokens_to_captions(captions) #??
 
         # encoder texts
         tokenized = self.tokenizer(captions, padding="longest", return_tensors="pt").to(
@@ -293,20 +312,53 @@ class GroundingDINOCoOp(nn.Module):
             # import ipdb; ipdb.set_trace()
             tokenized_for_encoder = tokenized
 
-        bert_output = self.bert(**tokenized_for_encoder)  # bs, 195, 768
+        # TODO: create an option for this in config
+        # build a single batch version of tokenized_for_encoder
+        """ single_tokenized_for_encoder = {}
+        batch_size = tokenized_for_encoder["input_ids"].shape[0]
+        for k, v in tokenized_for_encoder.items():
+            if isinstance(v, torch.Tensor) and v.dim() > 1:
+                single_tokenized_for_encoder[k] = v[:1]
+            else:
+                single_tokenized_for_encoder[k] = v
+        """
 
-        encoded_text = self.feat_map(bert_output["last_hidden_state"])  # bs, 195, d_model
+        if self.prompt_learner_level == "before_text":
+            # TODO: 
+            #   check if calling word_embeddings() (so without position_embeddings summed, wihtout layer_norm, and wihtout dropout)
+            #   is beneficial or not (raw_embeddings)
+            raw_embeddings = self.bert.embeddings.word_embeddings(tokenized_for_encoder["input_ids"])
+            raw_embeddings = self.prompt_learner(raw_embeddings, position_ids)
+            bert_input = {k: v for k, v in tokenized_for_encoder.items() if k != "input_ids"}
+            bert_input["inputs_embeds"] = raw_embeddings
+            bert_output = self.bert(**bert_input)
+            encoded_text = self.feat_map(bert_output["last_hidden_state"])  # bs, 195, d_model
+
+        elif self.prompt_learner_level == "after_text":
+            bert_output = self.bert(**tokenized_for_encoder)  # bs, 195, 768
+            encoded_text = self.feat_map(bert_output["last_hidden_state"])  # bs, 195, d_model
+            encoded_text = self.prompt_learner(encoded_text, position_ids) # bs, 195, d_model
+        else:
+            raise ValueError(f"Unknown prompt_learner_level: {self.prompt_learner_level}")
+
+
+        # used to pass just a single batch to the bert model
+        """ 
+        #bert_output = self.bert(**tokenized_for_encoder)  # bs, 195, 768
+        bert_output, position_ids, text_self_attention_masks, text_token_mask = self.bert(**single_tokenized_for_encoder)  # bs(1), 195, 768
+        encoded_text = self.feat_map(bert_output["last_hidden_state"])  # bs(1), 195, d_model
+         """
+        # recreate a batch_size version by duplicating along the first dimension
+        """ 
+        encoded_text = encoded_text.expand(batch_size, -1, -1).contiguous() # bs, 195, d_model
+        position_ids = position_ids.expand(batch_size, -1).contiguous() # bs, 195
+        text_self_attention_masks = text_self_attention_masks.expand(batch_size, -1, -1).contiguous() # bs, 195, 195
+        text_token_mask = text_token_mask.expand(batch_size, -1).contiguous() # bs, 195
+         """
+
         text_token_mask = tokenized.attention_mask.bool()  # bs, 195
         # text_token_mask: True for nomask, False for mask
         # text_self_attention_masks: True for nomask, False for mask
-
-        # TODO: insert prompt learner -> append context to encoded_text
-        #       text is encoded this way
-        #           tokenizer("w1 w2 ... wn") -> [CLS] w1 w2 ... w3 [SEP]
-        #           bert(**tokenized) -> bs, #tokens (max 195?), 768
-        #           self.feat_map(bert_output["last_hidden_state"]) -> bs, #tokens (max 195?), d_model <- APPEND HERE CTX
-        
-        encoded_text, position_ids, text_self_attention_masks, text_token_mask = self.prompt_learner(encoded_text, position_ids, text_self_attention_masks, text_token_mask)
 
         if encoded_text.shape[1] > self.max_text_len:
             encoded_text = encoded_text[:, : self.max_text_len, :]
@@ -375,22 +427,6 @@ class GroundingDINOCoOp(nn.Module):
         )
         out = {"pred_logits": outputs_class[-1], "pred_boxes": outputs_coord_list[-1]}
 
-        # # for intermediate outputs
-        # if self.aux_loss:
-        #     out['aux_outputs'] = self._set_aux_loss(outputs_class, outputs_coord_list)
-
-        # # for encoder output
-        # if hs_enc is not None:
-        #     # prepare intermediate outputs
-        #     interm_coord = ref_enc[-1]
-        #     interm_class = self.transformer.enc_out_class_embed(hs_enc[-1], text_dict)
-        #     out['interm_outputs'] = {'pred_logits': interm_class, 'pred_boxes': interm_coord}
-        #     out['interm_outputs_for_matching_pre'] = {'pred_logits': interm_class, 'pred_boxes': init_box_proposal}
-        unset_image_tensor = kw.get('unset_image_tensor', True)
-        if unset_image_tensor:
-            self.unset_image_tensor() ## If necessary
-
-
         # from Open-GroundinDINO
 
         # Used to calculate losses
@@ -406,7 +442,6 @@ class GroundingDINOCoOp(nn.Module):
         # for intermediate outputs
         if self.aux_loss:
             out['aux_outputs'] = self._set_aux_loss(outputs_class, outputs_coord_list)
-        out['token']=one_hot_token
         # # for encoder output
         if hs_enc is not None:
             # prepare intermediate outputs
@@ -416,6 +451,12 @@ class GroundingDINOCoOp(nn.Module):
             out['interm_outputs_for_matching_pre'] = {'pred_logits': interm_class, 'pred_boxes': init_box_proposal}
 
         ######
+
+        out['token']=one_hot_token
+
+        unset_image_tensor = kw.get('unset_image_tensor', True)
+        if unset_image_tensor:
+            self.unset_image_tensor() ## If necessary
         
         return out
 
@@ -428,7 +469,50 @@ class GroundingDINOCoOp(nn.Module):
             {"pred_logits": a, "pred_boxes": b}
             for a, b in zip(outputs_class[:-1], outputs_coord[:-1])
         ]
+    
+    def add_ctx_tokens_to_captions(self, captions):        
+        new_captions = []
+        if not self.csc:
+            for cap in captions:
+                words = [w.strip() for w in cap.split(" .") if w.strip()]
+                new_words = [
+                    " ".join([f"[unused{i}]" for i in range(self.n_ctx)]) + " " + w + " ."
+                    for w in words
+                ]
+                new_caption = (" ".join(new_words))
+                new_captions.append(new_caption)
+        else:
+            # TODO: implement csc
+            new_captions = captions
+        return new_captions
 
+    def add_ctx_tokens_to_cat_list(self, category_list):
+        """
+        category_list: list of list of category names, shape [batch_size, num_categories]
+        Returns: list of lists, each inner list contains category names with context tokens added before each category
+        """
+        new_category_lists = []
+        if not self.csc:
+            for categories in category_list:
+                new_words = [
+                    " ".join([f"[unused{i}]" for i in range(self.n_ctx)]) + " " + cat
+                    for cat in categories
+                ]
+                new_category_lists.append(new_words)
+        else:
+            # TODO: implement csc
+            new_category_lists = category_list
+        return new_category_lists
+
+    def add_ctx_tokens_to_both(self, captions, category_list):
+        """
+        captions: list of captions, each caption is a string with context tokens added before each category
+        category_list: list of list of category names, shape [batch_size, num_categories]
+        Returns: list of lists, each inner list contains category names with context tokens added before each category
+        """
+        new_captions = self.add_ctx_tokens_to_captions(captions)
+        new_category_list = self.add_ctx_tokens_to_cat_list(category_list)
+        return new_captions, new_category_list
 
 @MODULE_BUILD_FUNCS.registe_with_name(module_name="groundingdinocoop")
 def build_groundingdinocoop(args):
@@ -460,10 +544,13 @@ def build_groundingdinocoop(args):
         text_encoder_type=args.text_encoder_type,
         sub_sentence_present=sub_sentence_present,
         max_text_len=args.max_text_len,
+        
         # CoOp parameters
         n_ctx=args.n_ctx,
         ctx_init=args.ctx_init,
-        csc=args.csc
+        csc=args.csc,
+        prompt_learner_level=args.prompt_learner_level,
+        initialize_from_unused=args.initialize_from_unused
     )
 
     matcher = build_matcher(args)
@@ -510,286 +597,134 @@ def build_groundingdinocoop(args):
                              )
     criterion.to(args.device)
 
-    # TODO: for now hardcoded, choose where to put this argument
-    #       in Open-GroundingDino is put inside the main script, after the dataset have been opened
-    #args.coco_val_path = "/home/ubuntu/claudio/GroundingDINO/datasets/actions-zzid2-zb1hq-fsod-amih-1/valid/_annotations.coco.json"
-
-    # TODO: the PostProcess, in the way has been modified by me, require the coco_api as argument => find a way to avoid this issue
     postprocessors = {'bbox': PostProcess(num_select=args.num_select, text_encoder_type=args.text_encoder_type, nms_iou_threshold=args.nms_iou_threshold, args=args, anno_path=args.anno_path)}
 
     return model, criterion, postprocessors
 
-"""
-    cfg.TRAINER.COOP = CN()
-    cfg.TRAINER.COOP.N_CTX = 16  # number of context vectors
-    cfg.TRAINER.COOP.CSC = False  # class-specific context
-    cfg.TRAINER.COOP.CTX_INIT = ""  # initialization words
-    cfg.TRAINER.COOP.PREC = "fp16"  # fp16, fp32, amp
-    cfg.TRAINER.COOP.CLASS_TOKEN_POSITION = "end"  # 'middle' or 'end' or 'front'
-"""
-
-class PromptLearnerOld(nn.Module):
-    # TODO: add configuration managing
-    def __init__(self, classnames, grouondingdino):
-        super().__init__()
-        n_cls = len(classnames.split(".")[:-1])
-        # number of context words to use
-        #n_ctx = cfg.TRAINER.COOP.N_CTX # 16
-        n_ctx = 16
-        # initialization 
-        #ctx_init = cfg.TRAINER.COOP.CTX_INIT # ""
-        # TODO: check how to insert the init in the config
-        ctx_init = ""
-        dtype = grouondingdino.dtype
-        # dimension of final layer of text encoder
-        #ctx_dim = clip_model.ln_final.weight.shape[0]
-        ctx_dim = grouondingdino.d_model
-        #clip_imsize = clip_model.visual.input_resolution
-        clip_imsize = grouondingdino.backbone.pretrain_img_size # works with swin, not sure resnet
-        
-        # TODO: missing, try to find a way to insert this check
-        #cfg_imsize = cfg.INPUT.SIZE[0]
-        #assert cfg_imsize == clip_imsize, f"cfg_imsize ({cfg_imsize}) must equal to clip_imsize ({clip_imsize})"
-
-        if ctx_init:
-            # TODO: n_ctx depends on how many tokens (subword tokenization) is parsed the ctx_init
-            # use given words to initialize context vectors
-            ctx_init = ctx_init.replace("_", " ")
-            n_ctx = len(ctx_init.split(" "))
-            prompt = grouondingdino.tokenize(ctx_init, padding="longest", return_tensors="pt") # TODO: to device
-            with torch.no_grad():
-                # TODO: this is done like this even in CoOp, but what happend if I have bs > 1?
-                embedding = grouondingdino.feat_map(grouondingdino.bert(**prompt)["last_hidden_state"])# TODO: .type(dtype) #?? # bs, #tokens, d_model
-            #ctx_vectors = embedding[0, 1 : 1 + n_ctx, :]
-            ctx_vectors = embedding[0, 1 : -1, :] # remove [CLS] and [SEP] tokens
-            prompt_prefix = ctx_init
-            # TODO: reset n_ctx to the real shape of the ctx_vector or keep it as the number of words used in context?
-            n_ctx = ctx_vectors.shape[1] # #tokens ???
-
-        else:
-            # random initialization
-            #if cfg.TRAINER.COOP.CSC:
-            if False:
-                # XXX: for now, not used
-                print("Initializing class-specific contexts")
-                ctx_vectors = torch.empty(n_cls, n_ctx, ctx_dim, dtype=dtype)
-            else:
-                print("Initializing a generic context")
-                # TODO: batch size missing -> should be bs, #tokens, d_model
-                ctx_vectors = torch.empty(n_ctx, ctx_dim, dtype=dtype)
-            nn.init.normal_(ctx_vectors, std=0.02)
-            prompt_prefix = " ".join(["X"] * n_ctx)
-
-        print(f'Initial context: "{prompt_prefix}"')
-        print(f"Number of context words (tokens): {n_ctx}")
-
-        self.ctx = nn.Parameter(ctx_vectors)  # to be optimized
-
-        classnames = [name.replace("_", " ") for name in classnames]
-        name_lens = [len(grouondingdino.tokenize(ctx_init, padding="longest", return_tensors="pt")["input_ids"])-1 for name in classnames.split(".")[:-1]]
-        prompts = [prompt_prefix + " " + name + "." for name in classnames.split(".")[:-1]]
-
-        # X X ... X X [classname]
-        # reference to classes
-        tokenized_prompts = torch.cat([grouondingdino.tokenizer(p, padding="longest", return_tensors="pt") for p in prompts])
-        with torch.no_grad():
-            embedding = grouondingdino.feat_map(grouondingdino.bert(**tokenized_prompts)["last_hidden_state"]) # .type(dtype)
-
-        # These token vectors will be saved when in save_model(),
-        # but they should be ignored in load_model() as we want to use
-        # those computed using the current class names
-        # TODO: check if GroundingDINO have both SOS and CLS, EOS as in CLIP
-        self.register_buffer("token_prefix", embedding[:, :1, :])  # SOS
-        self.register_buffer("token_suffix", embedding[:, n_ctx + 1 :, :])  # CLS, EOS
-
-        self.n_cls = n_cls
-        self.n_ctx = n_ctx
-        self.tokenized_prompts = tokenized_prompts  # torch.Tensor
-        self.name_lens = name_lens
-        self.class_token_position = "end" #cfg.TRAINER.COOP.CLASS_TOKEN_POSITION
-
-    def forward(self):
-        ctx = self.ctx
-        if ctx.dim() == 2:
-            ctx = ctx.unsqueeze(0).expand(self.n_cls, -1, -1)
-
-        prefix = self.token_prefix
-        suffix = self.token_suffix
-
-        if self.class_token_position == "end":
-            prompts = torch.cat(
-                [
-                    prefix,  # (n_cls, 1, dim)
-                    ctx,     # (n_cls, n_ctx, dim)
-                    suffix,  # (n_cls, *, dim)
-                ],
-                dim=1,
-            )
-
-        elif self.class_token_position == "middle":
-            half_n_ctx = self.n_ctx // 2
-            prompts = []
-            for i in range(self.n_cls):
-                name_len = self.name_lens[i]
-                prefix_i = prefix[i : i + 1, :, :]
-                class_i = suffix[i : i + 1, :name_len, :]
-                suffix_i = suffix[i : i + 1, name_len:, :]
-                ctx_i_half1 = ctx[i : i + 1, :half_n_ctx, :]
-                ctx_i_half2 = ctx[i : i + 1, half_n_ctx:, :]
-                prompt = torch.cat(
-                    [
-                        prefix_i,     # (1, 1, dim)
-                        ctx_i_half1,  # (1, n_ctx//2, dim)
-                        class_i,      # (1, name_len, dim)
-                        ctx_i_half2,  # (1, n_ctx//2, dim)
-                        suffix_i,     # (1, *, dim)
-                    ],
-                    dim=1,
-                )
-                prompts.append(prompt)
-            prompts = torch.cat(prompts, dim=0)
-
-        elif self.class_token_position == "front":
-            prompts = []
-            for i in range(self.n_cls):
-                name_len = self.name_lens[i]
-                prefix_i = prefix[i : i + 1, :, :]
-                class_i = suffix[i : i + 1, :name_len, :]
-                suffix_i = suffix[i : i + 1, name_len:, :]
-                ctx_i = ctx[i : i + 1, :, :]
-                prompt = torch.cat(
-                    [
-                        prefix_i,  # (1, 1, dim)
-                        class_i,   # (1, name_len, dim)
-                        ctx_i,     # (1, n_ctx, dim)
-                        suffix_i,  # (1, *, dim)
-                    ],
-                    dim=1,
-                )
-                prompts.append(prompt)
-            prompts = torch.cat(prompts, dim=0)
-
-        else:
-            raise ValueError
-
-        return prompts
-    
-
+# TODO: add precision
+# TODO: add token position setup
 class PromptLearner(nn.Module):
     # TODO: add configuration managing
-    def __init__(self, grouondingdino):
+    def __init__(
+        self,
+        n_ctx,
+        ctx_dim,
+        prompt_learner_level="before_text",
+
+        # initialization from a string
+        ctx_init="",
+        tokenizer=None,
+        embedding_layer=None,
+
+        # class-specific context
+        csc=False,
+        n_cls=None,
+
+        #dtype=None,
+        class_token_position="end",
+
+        # initialization from a random normal distribution
+        std = 0.02,
+        des_norm = None,
+
+        # initialization from unused tokens
+        initialize_from_unused=True
+    ):
         super().__init__()
         # number of context words to use
-        n_ctx = grouondingdino.n_ctx
+        self.n_ctx = n_ctx
         # initialization 
-        ctx_init = grouondingdino.ctx_init
-        # dimension of final layer of text encoder
-        #ctx_dim = clip_model.ln_final.weight.shape[0]
-        ctx_dim = grouondingdino.hidden_dim
+        self.ctx_init = ctx_init
+        # dimension of context vectors
+        self.ctx_dim = ctx_dim
+
+        if prompt_learner_level not in ["before_text", "after_text"]:
+            raise ValueError(f"Unknown prompt_learner_level: {prompt_learner_level}")
         
-        # TODO: missing, try to find a way to insert this check
-        #clip_imsize = clip_model.visual.input_resolution
-        #clip_imsize = grouondingdino.backbone.pretrain_img_size # works with swin, not sure resnet
-        #cfg_imsize = cfg.INPUT.SIZE[0]
-        #assert cfg_imsize == clip_imsize, f"cfg_imsize ({cfg_imsize}) must equal to clip_imsize ({clip_imsize})"
-
-        if ctx_init:
-            # use given words to initialize context vectors
-            ctx_init = ctx_init.replace("_", " ")
-            n_ctx = len(ctx_init.split(" "))
-            prompt = grouondingdino.tokenize(ctx_init, padding="longest", return_tensors="pt") # TODO: to device
-            with torch.no_grad():
-                # TODO: this is done like this even in CoOp, but what happend if I have bs > 1?
-                embedding = grouondingdino.feat_map(grouondingdino.bert(**prompt)["last_hidden_state"])# TODO: .type(dtype) #?? # bs, #tokens, d_model
-            #ctx_vectors = embedding[0, 1 : 1 + n_ctx, :]
-            ctx_vectors = embedding[0, 1 : -1, :] # remove [CLS] and [SEP] tokens
-            prompt_prefix = ctx_init
-            # reset the number of vectors to this (tokenizer could take sub-words into account)
-            n_ctx = ctx_vectors.shape[1]
-
+        # use given words to initialize context vectors
+        if ctx_init and tokenizer and embedding_layer and prompt_learner_level == "before_text":
+            print(f"Initializing context from \'{ctx_init}\'")
+            tokenized = tokenizer(ctx_init, padding="longest", return_tensors="pt")
+            ctx_vectors = embedding_layer(
+                                    tokenized["input_ids"][:, 1:-1], # remove [CLS] and [SEP] tokens
+                                    torch.zeros(tokenized["input_ids"][:, 1:-1].shape, dtype=torch.int),
+                                    tokenized["token_type_ids"][:, 1:-1]
+                                ).squeeze(0)
+            n_ctx = ctx_vectors.shape[1] # used to adjust the number of context vectors for sub-words tokenizers
+        
         else:
             # random initialization
-            if grouondingdino.csc:
-                # TODO: how to have n_cls here?
+
+            # TODO: change the nesting order of this if statement -> a csc can be initialized from a string, but for now not supported
+            if csc and n_cls:
+                # TODO: test this
+                # TODO: implement csc
                 print("Initializing class-specific contexts")
-                ctx_vectors = torch.empty(n_cls, n_ctx, ctx_dim, dtype=dtype)
+                ctx_vectors = torch.empty(n_cls, n_ctx, ctx_dim)
             else:
                 print("Initializing a generic context")
                 ctx_vectors = torch.empty(n_ctx, ctx_dim)
-            nn.init.normal_(ctx_vectors, std=0.02)
-            prompt_prefix = " ".join(["X"] * n_ctx)
+            
+            nn.init.normal_(ctx_vectors, std=std)
+            if des_norm is not None:
+                ctx_vectors = ctx_vectors * des_norm / ctx_vectors.norm(dim=-1, keepdim=True)
+            
+            if initialize_from_unused and tokenizer and embedding_layer and prompt_learner_level == "before_text":
+                unused_string = " ".join([f"[unused{i}]" for i in range(n_ctx)])
+                tokenized = tokenizer(unused_string, padding="longest", return_tensors="pt")
+                ctx_vectors = embedding_layer(
+                    tokenized["input_ids"][:, 1:-1], # remove [CLS] and [SEP] tokens
+                    torch.zeros(tokenized["input_ids"][:, 1:-1].shape, dtype=torch.int),
+                    tokenized["token_type_ids"][:, 1:-1]
+                ).squeeze(0)
 
-        print(f'Initial context: "{prompt_prefix}"')
         print(f"Number of context words (tokens): {n_ctx}")
 
-        # TODO: to device
-        self.ctx = nn.Parameter(ctx_vectors)  # to be optimized
-
+        self.ctx = nn.Parameter(ctx_vectors)
         self.n_ctx = n_ctx
-        self.class_token_position = "end" #cfg.TRAINER.COOP.CLASS_TOKEN_POSITION
 
-    def forward(self, embeddings, position_ids, self_attention_mask, text_token_mask):
+    def forward(self, embeddings, position_ids):
         """
-        position_ids -> passed by groundingdino, it is useful to check wheather a token is a dot or another token
-                            e.g. "one . two . three ." -> pos_ids = [0, 0, 1, 0, 1, 0, 1, 0] 
-                                    - first and last 0 are for [CLS] and [SEP] tokens
-                                    - here we suppose that every word is tokenized in one single token, which is not guaranteed in the tokenizer used by GD
+        Replace, for each position where position_ids == 0 (except the first and last, i.e. [CLS] and [SEP]), 
+        the next n_ctx vectors in the embeddings matrix with self.ctx.
         """
         ctx = self.ctx
-
-        # TODO: check if needed (to reconstruct a proper tensor to return back)
+        n_ctx = self.n_ctx
         batch_size = embeddings.shape[0]
+        seq_len = embeddings.shape[1]
 
-        cls_emb = embeddings[0, 0, :].unsqueeze(0)  # (1, dim)
-        sep_emb = embeddings[0, -1, :].unsqueeze(0)  # (1, dim)
-        embeddings = embeddings[0, 1:-1, :]  # (seq_len-2, dim)
-        position_ids = position_ids[0, 1:-1]  # (seq_len-2,)
-        text_token_mask = text_token_mask[0, 1:-1] # (seq_len-2, )
+        # avoid in-place modification
+        new_embeddings = embeddings.clone()
 
-        # Find indices where position_ids == 0
-        zero_indices = (position_ids == 0).nonzero(as_tuple=True)[0]
+        # TODO: double check this
+        # assume all batches are the same for prompt learning
+        emb = new_embeddings[0]
+        pos_ids = position_ids[0]
 
-        # Prepare list to collect new embedding chunks
-        new_embeddings = torch.empty((0, embeddings.shape[1])).to(embeddings.device)
-        new_position_ids = []
-        new_text_token_mask = []
-        
-        # Create a binary attention mask of shape [ctx.shape[0]*len(zero_indices)+len(position_ids), ctx.shape[0]*len(zero_indices)+len(position_ids)]
-        total_ctx_tokens = ctx.shape[0] * len(zero_indices)
-        total_tokens = total_ctx_tokens + len(position_ids) + 2 # [CLS] and [SEP] tokens
-        new_attention_mask = torch.zeros((total_tokens, total_tokens), dtype=torch.bool, device=embeddings.device)
-        new_attention_mask[0,0] = True
-        new_attention_mask[-1,-1] = True
-        prev = 1
-        for i, z_idx in enumerate(zero_indices):
-            new_embeddings = torch.cat((new_embeddings, ctx), dim=0)
-            if i != len(zero_indices)-1:
-                next_z_idx = zero_indices[i+1]
-            else:
-                next_z_idx = len(position_ids)
+        # find all indices where position_ids == 0, excluding the first and last ([CLS] and [SEP])
+        zero_indices = (pos_ids == 0).nonzero(as_tuple=True)[0]
+        if len(zero_indices) > 2:
+            # skip first and last
+            zero_indices = zero_indices[1:-1]
+        else:
+            raise ValueError(f"No valid positions found for context insertion: {len(zero_indices)} tokens found.")
 
-            new_embeddings = torch.cat((new_embeddings, embeddings[z_idx: next_z_idx, :]), dim=0)
+        # replace the next n_ctx vectors starting at z_idx with ctx
+        for z_idx in zero_indices:
+            end_idx = z_idx + n_ctx
+            # if end_idx exceeds sequence length, stop at seq_len-1 (before [SEP])
+            if end_idx > seq_len - 1:
+                end_idx = seq_len - 1
+            ctx_len = end_idx - z_idx
+            if ctx_len > 0:
+                emb[z_idx:end_idx, :] = ctx[:ctx_len, :]
 
-            new_position_ids.extend([i for i in range(ctx.shape[0]+(next_z_idx-z_idx))])
+        # restore batch dimension
+        for i in range(batch_size):
+            new_embeddings[i] = emb
 
-            final = prev + (next_z_idx-z_idx) + ctx.shape[0]
-            # Fill the square between [prev, prev] to [final, final] with True values
-            new_attention_mask[prev:final, prev:final] = True
-            prev = final
-
-            new_text_token_mask.extend(text_token_mask[z_idx:next_z_idx])
-            new_text_token_mask.extend([True]*ctx.shape[0])
-
-        # Concatenate all chunks along dim=0 and add batch_size dimension
-        embeddings = torch.cat((cls_emb, new_embeddings, sep_emb), dim=0).unsqueeze(0).expand(batch_size, -1, -1) # shape [batch_size, seq_len, d_model]
-        position_ids = torch.tensor([0] + new_position_ids + [0], device=position_ids.device).unsqueeze(0).expand(batch_size, -1)  # shape [batch_size, seq_len]
-        text_token_mask = torch.tensor([True] + new_text_token_mask + [True], device=text_token_mask.device).unsqueeze(0).expand(batch_size, -1)  # shape [batch_size, seq_len]
-        
-        self_attention_mask = new_attention_mask.unsqueeze(0).expand(batch_size, -1, -1) # shape [batch_size, seq_len, seq_len]
-
-        return embeddings, position_ids, self_attention_mask, text_token_mask
-    
-
+        return new_embeddings
+ 
 class SetCriterion(nn.Module):
     def __init__(self, matcher, weight_dict, focal_alpha,focal_gamma, losses):
         """ Create the criterion.
@@ -1103,7 +1038,7 @@ class PostProcess(nn.Module):
         assert target_sizes.shape[1] == 2
 
         prob = prob_to_label
-        topk_values, topk_indexes = torch.topk(prob.view(prob.shape[0], -1), num_select, dim=1)
+        topk_values, topk_indexes = torch.topk(prob.view(prob.shape[0], -1), min(num_select, prob.shape[1]), dim=1)
         scores = topk_values
         topk_boxes = torch.div(topk_indexes, prob.shape[2], rounding_mode='trunc')
         labels = topk_indexes % prob.shape[2]
@@ -1133,7 +1068,7 @@ class PostProcess(nn.Module):
         results = [{'scores': s, 'labels': l, 'boxes': b} for s, l, b in zip(scores, labels, boxes)]
         return results
 
-def create_positive_map(tokenized, tokens_positive,cat_list,caption):
+def create_positive_map(tokenized, tokens_positive, cat_list, caption):
     """construct a map such that positive_map[i,j] = True iff box i is associated to token j"""
     positive_map = torch.zeros((len(tokens_positive), 256), dtype=torch.float)
 

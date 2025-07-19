@@ -188,14 +188,17 @@ n_ctx = 8
 #n_ctx = 4
 ctx_init = ""
 csc = False
+prompt_learner_level = "after_text"
+initialize_from_unused = True
 
 model_desc = (
-    f"_mtr-{modelname}_wo_bbox_giou-"
+    f"_mtr-{modelname}-"
     f"{backbone}-"
     f"{text_encoder_type}-"
     f"lr_{str(lr).split('.')[-1]}-"
     f"shots_{shots}-"
-    f"{'cs' if csc else 'u'}ctx_{n_ctx}"
+    f"{'cs' if csc else 'u'}ctx_{'str_init' if ctx_init else str(n_ctx)}-"
+    f"{prompt_learner_level}"
 )
 
 unfreeze_keywords = ["prompt_learner", "ctx"]
