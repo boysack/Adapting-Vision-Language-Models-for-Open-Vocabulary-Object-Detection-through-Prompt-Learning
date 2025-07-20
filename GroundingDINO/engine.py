@@ -8,6 +8,7 @@ import os
 import sys
 from typing import Iterable
 
+from modules.misc import build_outputs_from_targets
 from util.utils import to_device
 import torch
 
@@ -126,7 +127,7 @@ def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
 def evaluate(model, criterion, postprocessors, data_loader, base_ds, device, output_dir, wo_class_error=False, args=None, logger=None):
 
     model.eval()
-    criterion.eval()
+    criterion.eval() #unused
 
     metric_logger = utils.MetricLogger(delimiter="  ")
     if not wo_class_error:
@@ -156,7 +157,6 @@ def evaluate(model, criterion, postprocessors, data_loader, base_ds, device, out
     _cnt = 0
     output_state_dict = {} # for debug only
 
-    
     from pycocotools.coco import COCO
     coco = COCO(args.anno_path)
 
@@ -167,7 +167,9 @@ def evaluate(model, criterion, postprocessors, data_loader, base_ds, device, out
     caption = " . ".join(cat_list) + ' .'
     print("Input text prompt:", caption)
 
-    for samples, targets in metric_logger.log_every(data_loader, 10, header, logger=logger):
+    print_freq = 10
+
+    for samples, targets in metric_logger.log_every(data_loader, print_freq, header, logger=logger):
         samples = samples.to(device)
 
         targets = [{k: to_device(v, device) for k, v in t.items()} for t in targets]
@@ -177,6 +179,9 @@ def evaluate(model, criterion, postprocessors, data_loader, base_ds, device, out
         with torch.cuda.amp.autocast(enabled=args.amp):
 
             outputs = model(samples, captions=input_captions)
+            # TODO: test with ground truth
+            # used for debugging
+            #outputs, orig_target_sizes = build_outputs_from_targets(targets, postprocessors['bbox'], args.device, samples.device)
 
         orig_target_sizes = torch.stack([t["orig_size"] for t in targets], dim=0)
 
@@ -185,7 +190,7 @@ def evaluate(model, criterion, postprocessors, data_loader, base_ds, device, out
         if 'segm' in postprocessors.keys():
             target_sizes = torch.stack([t["size"] for t in targets], dim=0)
             results = postprocessors['segm'](results, outputs, orig_target_sizes, target_sizes)
-            
+
         res = {target['image_id'].item(): output for target, output in zip(targets, results)}
 
         if coco_evaluator is not None:
@@ -202,9 +207,6 @@ def evaluate(model, criterion, postprocessors, data_loader, base_ds, device, out
             panoptic_evaluator.update(res_pano)
         
         if args.save_results:
-
-
-
             for i, (tgt, res) in enumerate(zip(targets, results)):
                 """
                 pred vars:

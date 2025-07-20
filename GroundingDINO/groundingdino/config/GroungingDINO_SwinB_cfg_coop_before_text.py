@@ -180,6 +180,7 @@ shots = 4
 #n_ctx = 16
 n_ctx = 8
 #n_ctx = 4
+#n_ctx = 1
 ctx_init = ""
 csc = False
 prompt_learner_level = "before_text"
@@ -196,3 +197,5 @@ model_desc = (
 )
 
 unfreeze_keywords = ["prompt_learner", "ctx"]
+
+warmup_epochs = 1

@@ -22,9 +22,9 @@ import torchvision
 
 from groundingdino.util.vl_utils import build_captions_and_token_span, create_positive_map_from_span
 #from groundingdino.datasets.cocogrounding_eval import CocoGroundingEvaluator
-from groundingdino.datasets.custom_coco_eval import CustomCocoGroundingEvaluator as CocoGroundingEvaluator
-from misc.val_roboflow_utils import download_many
-from modules.val_roboflow_utils import evaluate_many, get_dataset_key, save_metrics_csv_many
+from data.custom_coco_eval import CustomCocoGroundingEvaluator as CocoGroundingEvaluator
+from modules.misc import build_outputs_from_targets
+from modules.val_roboflow_utils import evaluate_many, get_dataset_key, save_metrics_csv_many, download_many
 
 
 def load_model(model_config_path: str, model_checkpoint_path: str, device: str = "cuda"):
@@ -72,6 +72,9 @@ class CocoDetection(torchvision.datasets.CocoDetection):
         target_new["image_id"] = image_id
         target_new["boxes"] = boxes
         target_new["orig_size"] = torch.as_tensor([int(h), int(w)])
+
+        # XXX: added labels to target to check if evaluation is correct
+        target_new["labels"] = torch.as_tensor([obj["category_id"] for obj in target])
 
         if self._transforms is not None:
             img, target = self._transforms(img, target_new)
@@ -141,7 +144,7 @@ class PostProcessCocoGrounding(nn.Module):
 
         prob = prob_to_label
         topk_values, topk_indexes = torch.topk(
-            prob.view(out_logits.shape[0], -1), num_select, dim=1)
+            prob.view(out_logits.shape[0], -1), min(num_select, prob.shape[1]), dim=1)
         scores = topk_values
         topk_boxes = topk_indexes // prob.shape[2]
         labels = topk_indexes % prob.shape[2]
@@ -295,7 +298,7 @@ def main(args):
         vp=False,
         mtr_name=args.experiment_name
     )
-   
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(

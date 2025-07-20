@@ -1,0 +1,21 @@
+{
+    // Use IntelliSense to learn about possible attributes.
+    // Hover to view descriptions of existing attributes.
+    // For more information, visit: https://go.microsoft.com/fwlink/?linkid=830387
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "train_nshots_GroundingDINOCoOp",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/GroundingDINO/train_roboflow_nshots_GroundingDINOCoOp.py",
+            "cwd": "${workspaceFolder}/GroundingDINO",
+            "args": [
+                "--config_file", "${workspaceFolder}/GroundingDINO/groundingdino/config/GroungingDINO_SwinB_cfg_coop.py",
+                "--experiments", "1",
+                "--make_runs_comparable"
+            ],
+            "console": "integratedTerminal"
+        }
+    ]
+}

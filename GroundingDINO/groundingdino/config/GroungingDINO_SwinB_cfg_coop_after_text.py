@@ -32,7 +32,6 @@ dn_bbox_coef = 1.0
 embed_init_tgt = True
 dn_labelbook_size = 2000
 max_text_len = 256
-#max_text_len = 512  # used for larger context (>= 16)
 text_encoder_type = "bert-base-uncased"
 use_text_enhancer = True
 use_fusion_layer = True
@@ -95,11 +94,12 @@ data_aug_scale_overlap = None
 #fusion_droppath = 0.1
 #sub_sentence_present = True
 max_labels = 50                               # pos + neg
-#lr = 0.0001                                   # base learning rate
 
-lr = 0.02                                      # coop promt learning lr (use base lr if unstable)
+lr = 0.02                                      
 #lr = 0.01
 #lr = 0.005
+#lr = 0.002     # coop lr
+#lr = 0.0001    # base learning rate
 
 #backbone_freeze_keywords = None               # only for gdino backbone
 #freezing everything except the prompt learner inside the training script
@@ -180,13 +180,14 @@ shots = 4
 #n_ctx = 16
 n_ctx = 8
 #n_ctx = 4
+#n_ctx = 1
 ctx_init = ""
 csc = False
 prompt_learner_level = "after_text"
 initialize_from_unused = True
 
 model_desc = (
-    f"_mtr-{modelname}-"
+    f"{modelname}-"
     f"{backbone}-"
     f"{text_encoder_type}-"
     f"lr_{str(lr).split('.')[-1]}-"
@@ -196,3 +197,5 @@ model_desc = (
 )
 
 unfreeze_keywords = ["prompt_learner", "ctx"]
+
+warmup_epochs = 1
