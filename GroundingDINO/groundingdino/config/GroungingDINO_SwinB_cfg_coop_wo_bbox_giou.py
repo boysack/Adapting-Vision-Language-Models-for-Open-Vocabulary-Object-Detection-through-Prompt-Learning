@@ -192,14 +192,17 @@ csc = False
 prompt_learner_level = "after_text"
 initialize_from_unused = True
 
+cls_loss_without_ctx = False
+
 model_desc = (
-    f"_mtr-{modelname}-"
+    f"{modelname}-"
     f"{backbone}-"
     f"{text_encoder_type}-"
     f"lr_{str(lr).split('.')[-1]}-"
     f"shots_{shots}-"
     f"{'cs' if csc else 'u'}ctx_{'str_init' if ctx_init else str(n_ctx)}-"
     f"{prompt_learner_level}"
+    f"{'-cls_loss_wo_ctx' if cls_loss_coef else ''}"
 )
 
 unfreeze_keywords = ["prompt_learner", "ctx"]

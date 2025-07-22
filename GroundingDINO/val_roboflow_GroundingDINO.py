@@ -1,8 +1,11 @@
 # [ADDED]
 
+import os
+# Set environment variable to suppress tokenizers parallelism warnings
+os.environ["TOKENIZERS_PARALLELISM"] = "false"
+
 import argparse
 import json
-import os
 import sys
 import time
 
@@ -12,7 +15,7 @@ import torch.nn as nn
 from torch.utils.data import DataLoader, DistributedSampler
 
 from groundingdino.models import build_model
-import groundingdino.datasets.transforms as T
+import datasets.transforms as T
 from groundingdino.util import box_ops, get_tokenlizer
 from groundingdino.util.misc import clean_state_dict, collate_fn
 from groundingdino.util.slconfig import SLConfig
@@ -22,7 +25,7 @@ import torchvision
 
 from groundingdino.util.vl_utils import build_captions_and_token_span, create_positive_map_from_span
 #from groundingdino.datasets.cocogrounding_eval import CocoGroundingEvaluator
-from data.custom_coco_eval import CustomCocoGroundingEvaluator as CocoGroundingEvaluator
+from datasets.custom_coco_eval import CustomCocoGroundingEvaluator as CocoGroundingEvaluator
 from modules.misc import build_outputs_from_targets
 from modules.val_roboflow_utils import evaluate_many, get_dataset_key, save_metrics_csv_many, download_many
 
@@ -296,7 +299,9 @@ def main(args):
         coco_evals=coco_evals, 
         args=args, 
         vp=False,
-        mtr_name=args.experiment_name
+        mtr_name="-".join(args.experiment_name.split("-")[:-1]),
+        run_number=int(args.experiment_name.split("-")[-1]),
+        overwrite=True
     )
 
 
@@ -343,10 +348,10 @@ if __name__ == "__main__":
 # RUN GROUNDINGDINOCOOP (WITH ALL LOSSES) EVALUATION
 """
 python val_roboflow_GroundingDINO.py \
-    -c groundingdino/config/GroungingDINO_SwinB_cfg_coop.py \
+    -c groundingdino/config/GroungingDINO_SwinB_cfg_coop_after_text.py \
     -p weights/groundingdino_swinb_cogcoor.pth \
-    -e groundingdinocoop-swin_B_384_22k-bert-base-uncased-lr_02-shots_4-uctx_8-seed_42 \
-    --prompt_checkpoint_name prompt_checkpoint_best.pth \
+    -e groundingdinocoop-swin_B_384_22k-bert-base-uncased-lr_002-shots_4-uctx_8-after_text-seed_42-0 \
+    --prompt_checkpoint_name prompt_checkpoint_best.pth
 """
 
 # RUN GROUNDINGDINO EVALUATION

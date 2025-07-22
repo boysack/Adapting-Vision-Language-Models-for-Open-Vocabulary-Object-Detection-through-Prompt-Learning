@@ -270,12 +270,13 @@ class GroundingDINOCoOp(nn.Module):
                             dictionnaries containing the two above keys for each decoder layer.
         """
         if targets is None:
-            captions = kw["captions"]
-            captions = self.add_ctx_tokens_to_captions(captions)
+            orig_captions = kw["captions"]
+            captions = self.add_ctx_tokens_to_captions(orig_captions)
         else:
             # TODO: check what happend in this case
-            captions = [t["caption"] for t in targets]
-            #captions = self.add_ctx_tokens_to_captions(captions) #??
+            captions = orig_captions = [t["caption"] for t in targets]
+            #orig_captions = [t["caption"] for t in targets]
+            #captions = self.add_ctx_tokens_to_captions(orig_captions)
 
         # encoder texts
         tokenized = self.tokenizer(captions, padding="longest", return_tensors="pt").to(
@@ -451,7 +452,6 @@ class GroundingDINOCoOp(nn.Module):
             out['interm_outputs_for_matching_pre'] = {'pred_logits': interm_class, 'pred_boxes': init_box_proposal}
 
         ######
-
         out['token']=one_hot_token
 
         unset_image_tensor = kw.get('unset_image_tensor', True)
@@ -550,7 +550,7 @@ def build_groundingdinocoop(args):
         ctx_init=args.ctx_init,
         csc=args.csc,
         prompt_learner_level=args.prompt_learner_level,
-        initialize_from_unused=args.initialize_from_unused
+        initialize_from_unused=args.initialize_from_unused,
     )
 
     matcher = build_matcher(args)
@@ -787,8 +787,8 @@ class SetCriterion(nn.Module):
 
     def token_sigmoid_binary_focal_loss(self, outputs, targets, indices, num_boxes):
         pred_logits=outputs['pred_logits']
-        new_targets=outputs['one_hot'].to(pred_logits.device)
-        text_mask=outputs['text_mask']
+        new_targets=outputs['one_hot'].to(pred_logits.device) # bs, 900, 256 containing a mask with the matched class pattern
+        text_mask=outputs['text_mask'] # 1 till the sentence ends
 
         assert (new_targets.dim() == 3)
         assert (pred_logits.dim() == 3)  # batch x from x to
@@ -885,8 +885,8 @@ class SetCriterion(nn.Module):
 
         # len(tgt_ids) == bs
         for i in range(len(indices)):
-            tgt_ids[i]=tgt_ids[i][indices[i][1]]
-            one_hot[i,indices[i][0]] = label_map_list[i][tgt_ids[i]].to(torch.long)
+            tgt_ids[i]=tgt_ids[i][indices[i][1]] # now tgt_ids contains the labels of the targets that were matched to predictions
+            one_hot[i,indices[i][0]] = label_map_list[i][tgt_ids[i]].to(torch.long) # matched preditions (indices[i][0]) are set to the labels of the targets (tgt_ids[i]) positive map
         outputs['one_hot'] = one_hot
         if return_indices:
             indices0_copy = indices

@@ -13,10 +13,10 @@ from util.utils import to_device
 import torch
 
 import util.misc as utils
-from data.coco_eval import CocoEvaluator
-from data.cocogrounding_eval import CocoGroundingEvaluator
+from datasets.coco_eval import CocoEvaluator
+from datasets.cocogrounding_eval import CocoGroundingEvaluator
 
-from data.panoptic_eval import PanopticEvaluator
+from datasets.panoptic_eval import PanopticEvaluator
 
 
 def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
@@ -124,7 +124,7 @@ def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
 
 
 @torch.no_grad()
-def evaluate(model, criterion, postprocessors, data_loader, base_ds, device, output_dir, wo_class_error=False, args=None, logger=None):
+def evaluate(model, criterion, postprocessors, data_loader, base_ds, device, output_dir, wo_class_error=False, args=None, logger=None, epoch=None):
 
     model.eval()
     criterion.eval() #unused
@@ -206,6 +206,7 @@ def evaluate(model, criterion, postprocessors, data_loader, base_ds, device, out
 
             panoptic_evaluator.update(res_pano)
         
+        #if args.save_results:
         if args.save_results:
             for i, (tgt, res) in enumerate(zip(targets, results)):
                 """
@@ -249,12 +250,14 @@ def evaluate(model, criterion, postprocessors, data_loader, base_ds, device, out
                 print("BREAK!"*5)
                 break
 
+    #if args.save_results:
     if args.save_results:
         import os.path as osp
         
         # output_state_dict['gt_info'] = torch.cat(output_state_dict['gt_info'])
         # output_state_dict['res_info'] = torch.cat(output_state_dict['res_info'])
-        savepath = osp.join(args.output_dir, 'results-{}.pkl'.format(utils.get_rank()))
+        #savepath = osp.join(args.output_dir, 'results-{}.pkl'.format(utils.get_rank()))
+        savepath = osp.join(args.output_dir, 'results-{}-e_{}.pkl'.format(utils.get_rank(), epoch))
         print("Saving res to {}".format(savepath))
         torch.save(output_state_dict, savepath)
 

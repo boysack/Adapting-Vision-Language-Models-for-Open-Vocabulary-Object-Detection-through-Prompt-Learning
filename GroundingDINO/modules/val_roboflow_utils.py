@@ -360,7 +360,7 @@ def evaluate_many(datasets_info, datasets_base_folder, output_base_folder, exper
         )
     return coco_evals
 
-def save_metrics_csv(dataset_info, base_folder, coco_eval, args, split="valid", save_per_class_only=False, return_df=False, vp=False, mtr_name=None):
+def save_metrics_csv(dataset_info, base_folder, coco_eval, args, split="valid", save_per_class_only=False, return_df=False, vp=False, mtr_name=None, run_number=None, overwrite=False):
     if not save_per_class_only:
         # TODO: implement the saving of the generic metrics
         pass
@@ -376,13 +376,22 @@ def save_metrics_csv(dataset_info, base_folder, coco_eval, args, split="valid", 
         mtr_name = f"_mtr-{model_name}-{'vp' if vp else 'tp'}"
     
     mtr_name = "_cls" + mtr_name
-    files = [f for f in os.listdir(os.path.join(base_folder, get_dataset_key(dataset_info), split)) if (f.startswith(mtr_name) and f.endswith(".csv"))]
-    next_run = 0
-    for file in files:
-        curr_id = int(file.split(".")[0].split("-")[-1])
-        next_run = curr_id+1 if curr_id>=next_run else next_run
-
-    mtr_name+=f"-{next_run}.csv"
+    if run_number is not None:
+        mtr_name += f"-{run_number}"
+    dir_path = os.path.join(base_folder, get_dataset_key(dataset_info), split)
+    os.makedirs(dir_path, exist_ok=True)
+    files = [f.split(".")[0] for f in os.listdir(dir_path) if (f.startswith(mtr_name) and f.endswith(".csv"))]
+    if run_number is not None:
+        if mtr_name in files and not overwrite:
+            raise Exception(f"The metrics file {mtr_name} already exists. Set overwrite to True to overwrite it.")
+    else:
+        next_run = 0
+        for file in files:
+            curr_id = int(file.split("-")[-1])
+            next_run = curr_id+1 if curr_id>=next_run else next_run
+        mtr_name+=f"-{next_run}"
+    
+    mtr_name+=".csv"
 
     # TODO: see if saving transposed is better (as in base_folder/valid)
     with open(os.path.join(base_folder, get_dataset_key(dataset_info),  split, mtr_name),"w") as f:
@@ -400,7 +409,7 @@ def save_metrics_csv(dataset_info, base_folder, coco_eval, args, split="valid", 
         values = list(coco_eval.values())[6:] # metrics values
         return pd.DataFrame(values, index=metrics, columns=["AP"])
 
-def save_metrics_csv_many(datasets_info, base_folder, coco_evals, args, split="valid", vp=False, mtr_name=None):
+def save_metrics_csv_many(datasets_info, base_folder, coco_evals, args, split="valid", vp=False, mtr_name=None, run_number=None, overwrite=False):
     if split not in ["train", "valid", "test"]:
         raise Exception("The split must be train, valid or test.")
     # TODO: check if path exists
@@ -416,15 +425,23 @@ def save_metrics_csv_many(datasets_info, base_folder, coco_evals, args, split="v
         model_name = args.checkpoint_path.split(os.sep)[-1].split(".")[0]
         #conf = str(args.conf).split(".")[-1]
         #iou = str(args.iou).split(".")[-1]
-        mtr_name = f"_mtr-{model_name}-{'vp' if vp else 'tp'}"
-
-    files = [f for f in os.listdir(os.path.join(base_folder, split)) if (f.startswith(mtr_name) and f.endswith(".csv"))]
-    next_run = 0
-    for file in files:
-        curr_id = int(file.split(".")[0].split("-")[-1])
-        next_run = curr_id+1 if curr_id>=next_run else next_run
-
-    mtr_name+=f"-{next_run}.csv"
+        mtr_name = f"{model_name}-{'vp' if vp else 'tp'}" #??
+    
+    mtr_name = "_mtr-"+mtr_name
+    if run_number is not None:
+        mtr_name += f"-{run_number}"
+    files = [f.split(".")[0] for f in os.listdir(os.path.join(base_folder, split)) if (f.startswith(mtr_name) and f.endswith(".csv"))]
+    if run_number is not None:
+        if mtr_name in files and not overwrite:
+            raise Exception(f"The metrics file {mtr_name} already exists. Set overwrite to True to overwrite it.")
+    else:
+        next_run = 0
+        for file in files:
+            curr_id = int(file.split("-")[-1])
+            next_run = curr_id+1 if curr_id>=next_run else next_run
+        mtr_name+=f"-{next_run}"
+    
+    mtr_name+=".csv"
 
     with open(os.path.join(base_folder, split,  mtr_name), "w") as f:
         metrics = list(list(coco_evals.values())[0].keys())[:6] # ["AP", "AP50", "AP75", "APs", "APm", "APl"]
@@ -447,7 +464,9 @@ def save_metrics_csv_many(datasets_info, base_folder, coco_evals, args, split="v
                 return_df=True,
                 vp=vp,
                 #mtr_name="".join(mtr_name.split('.')[:-1])
-                mtr_name="-".join(mtr_name.split('-')[:-1])
+                mtr_name="-".join(mtr_name.split('-')[:-1]),
+                run_number=run_number,
+                overwrite=overwrite
             )
         )
     

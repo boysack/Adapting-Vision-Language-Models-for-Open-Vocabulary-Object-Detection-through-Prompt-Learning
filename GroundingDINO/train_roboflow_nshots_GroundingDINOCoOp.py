@@ -1,5 +1,9 @@
 # Copyright (c) 2022 IDEA. All Rights Reserved.
 # ------------------------------------------------------------------------
+import os
+# Set environment variable to suppress tokenizers parallelism warnings
+os.environ["TOKENIZERS_PARALLELISM"] = "false"
+
 import argparse
 from collections import defaultdict
 import datetime
@@ -8,7 +12,7 @@ import math
 import random
 import time
 from pathlib import Path
-import os, sys
+import sys
 from typing import Iterable
 from xxlimited import new
 import numpy as np
@@ -46,7 +50,7 @@ def get_args_parser():
     parser.add_argument('--datasets_json', '-dj',  type=str, default='../roboflow_datasets_info.json', help='path to datasets json')
     parser.add_argument('--datasets_path', '-dp', type=str, default='../datasets', help='path to datasets')
     parser.add_argument('--remove_difficult', action='store_true') #unused
-    parser.add_argument('--fix_size', action='store_true')
+    parser.add_argument('--fix_size', action='store_true') # used inside coco.py/make_coco_transforms
 
     # training
     # TODO: this is probably retrieved dinamically
@@ -128,7 +132,11 @@ def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
         targets = [{k: v.to(device) for k, v in t.items() if torch.is_tensor(v)} for t in targets]
         with torch.cuda.amp.autocast(enabled=args.amp):
             outputs = model(samples, captions=captions[:samples.tensors.shape[0]]) # reshape to manage drop_last=False
-            if model.prompt_learner:
+            if model.prompt_learner and args.cls_loss_without_ctx:
+                # TODO: check if this is correct
+                new_captions = model.add_ctx_tokens_to_captions(captions[:samples.tensors.shape[0]])
+                loss_dict = criterion(outputs, targets, cap_list[:samples.tensors.shape[0]], new_captions)
+            elif model.prompt_learner:
                 new_captions, new_cap_list = model.add_ctx_tokens_to_both(captions[:samples.tensors.shape[0]], cap_list[:samples.tensors.shape[0]])
                 loss_dict = criterion(outputs, targets, new_cap_list, new_captions)
             else:
@@ -221,9 +229,9 @@ def train(args, cfg=None):
     for k, v in cfg_dict.items():
         if k not in args_vars:
             setattr(args, k, v)
-        else:
+        """ else:
             # TODO: useful?
-            raise ValueError("Key {} can used by args only".format(k))
+            raise ValueError("Key {} can used by args only".format(k)) """
 
     # update some new args temporally
     if not getattr(args, 'debug', None):
@@ -437,7 +445,7 @@ def train(args, cfg=None):
         # eval
         test_stats, coco_evaluator = evaluate(
             model, criterion, postprocessors, data_loader_val, base_ds, device, args.output_dir,
-            wo_class_error=wo_class_error, args=args, logger=(logger if args.save_log else None)
+            wo_class_error=wo_class_error, args=args, logger=(logger if args.save_log else None), epoch=epoch
         )
         map_regular = test_stats['coco_eval_bbox'][0] # AP?
         _isbest = best_map_holder.update(map_regular, epoch, is_ema=False)
@@ -486,62 +494,10 @@ def train(args, cfg=None):
     # remove the copied files.
     copyfilelist = vars(args).get('copyfilelist')
     if copyfilelist and args.local_rank == 0:
-        from data.data_util import remove
+        from datasets.data_util import remove
         for filename in copyfilelist:
             print("Removing: {}".format(filename))
             remove(filename)
-""" 
-def create_nshots_coco_anns(annotation_folder, nshots, overwrite=False):
-    orig_ann_path = os.path.join(annotation_folder, "_annotations.coco.json")
-    # TODO: remember the name of annotation file for other parts of the code
-    nshots_ann_path = os.path.join(annotation_folder, f"_annotations.coco.{nshots}shots.json")
-
-    if not overwrite and os.path.exists(nshots_ann_path):
-        with open(nshots_ann_path, "r") as f:
-            n_shots_imgs = json.load(f)["images"]
-        return [img["id"] for img in n_shots_imgs]
-
-    with open(orig_ann_path, "r") as f:
-        orig_ann = json.load(f)
-
-    cat_counter = {cat["id"]: 0 for cat in orig_ann["categories"] if cat["id"] != 0} # skip first category (not meaningful)
-
-    # TODO: shuffle the imgs and anns
-    random.shuffle(orig_ann["images"])
-    imgs = orig_ann["images"]
-    anns = orig_ann["annotations"]
-
-    n_shots_imgs = []
-    n_shots_anns = []
-    for img in imgs:
-        img_anns = [ann for ann in anns if ann["image_id"] == img["id"]]
-        temp_cat_counter = cat_counter.copy()
-        for ann in img_anns:
-            temp_cat_counter[ann["category_id"]] += 1
-        # if all categories have anns <= nshots for this image, add the image to the n_shots_imgs
-        if all(cat_num<=nshots for cat_num in temp_cat_counter.values()):
-            n_shots_imgs.append(img)
-            n_shots_anns.extend(img_anns)
-            cat_counter = temp_cat_counter.copy()
-
-    for cat_id, cat_num in cat_counter.items():
-        if cat_num != nshots:
-            raise ValueError(f"Some categories have not enough annotations (required: {nshots}, found: {cat_num} for category {cat_id})")
-    
-    new_ann = {
-        "info": orig_ann.get("info", {}),
-        "licenses": orig_ann.get("licenses", []),
-        "categories": orig_ann.get("categories", []),
-        "images": n_shots_imgs,
-        "annotations": n_shots_anns,
-    }
-
-    with open(nshots_ann_path, "w") as f:
-        json.dump(new_ann, f)
-    
-    return [img["id"] for img in n_shots_imgs]
-
- """
 
 def create_nshots_coco_anns(annotation_folder, nshots, overwrite=False):
     orig_ann_path = os.path.join(annotation_folder, "_annotations.coco.json")
@@ -594,18 +550,17 @@ def create_nshots_coco_anns(annotation_folder, nshots, overwrite=False):
     for j in range(num_classes):
         prob += lpSum(img_cls[i][j] * x[i] for i in range(num_images)) >= nshots, f"class_{j}_coverage"
 
-    # Solve
     prob.solve(PULP_CBC_CMD(msg=False))
 
-    # Prepare selected indices and images and return them
+    # prepare selected indices and images and return them
     selected_idxs = [i for i in range(num_images) if x[i].value() == 1]
     selected_imgs = [idx_to_img[i] for i in selected_idxs]
 
-    # Create the new annotation file
+    # create the new annotation file
     new_ann = {
         "info": orig_ann.get("info", {}),
         "licenses": orig_ann.get("licenses", []),
-        "categories": [cat_0] + orig_ann.get("categories", []),
+        "categories": [cat_0] + orig_ann.get("categories", []), # add back the first category
         "images": [img for img in orig_ann["images"] if img["id"] in selected_imgs],
         "annotations": [ann for ann in orig_ann["annotations"] if ann["image_id"] in selected_imgs],
     }
@@ -613,10 +568,10 @@ def create_nshots_coco_anns(annotation_folder, nshots, overwrite=False):
     with open(nshots_ann_path, "w") as f:
         json.dump(new_ann, f)
 
-    # Return the selected image ids
+    # return the selected image ids
     ret = {
         "images": selected_imgs,
-        "class_count": dict(sorted({idx_to_cls[i]: img_cls[selected_idxs, i].sum().item() for i in range(num_classes)}.items(), key=lambda x: x[0]))
+        "class_count": dict(sorted({idx_to_cls[i]: int(img_cls[selected_idxs, i].sum().item()) for i in range(num_classes)}.items(), key=lambda x: x[0]))
     }
     return ret
 
@@ -649,11 +604,11 @@ if __name__ == '__main__':
         for dataset in datasets:
             # create a unique output_dir for this run
             base_output_dir = os.path.join(args.outputs_path, get_dataset_key(dataset), f"{cfg.model_desc}-seed_{args.seed}")
-            output_dir = f"{base_output_dir}_0"
+            output_dir = f"{base_output_dir}-0"
             suffix = 0
             while os.path.exists(output_dir):
                 suffix += 1
-                output_dir = f"{base_output_dir}_{suffix}"
+                output_dir = f"{base_output_dir}-{suffix}"
             Path(output_dir).mkdir(parents=True, exist_ok=True)
             args.output_dir = output_dir
 
@@ -663,7 +618,7 @@ if __name__ == '__main__':
             # TODO: set even output_dir to resume_path?
             # TODO: how to set manually resume_path?
             if not args.resume_path and args.resume and args.resume_name and args.run_number:
-                args.resume_path = os.path.join(args.outputs_path, get_dataset_key(dataset), f"{cfg.model_desc}-seed_{args.seed}_{args.run_number}", args.resume_name)
+                args.resume_path = os.path.join(args.outputs_path, get_dataset_key(dataset), f"{cfg.model_desc}-seed_{args.seed}-{args.run_number}", args.resume_name)
                 if not os.path.exists(args.resume_path):
                     raise FileNotFoundError(f"Resume path {args.resume_path} does not exist")
 
@@ -678,10 +633,11 @@ if __name__ == '__main__':
             stats.dump_stats(os.path.join(output_dir, "profile_stats.prof")) 
             """
 
-
 """
 python train_roboflow_nshots_GroundingDINOCoOp.py \
 --config_file groundingdino/config/GroungingDINO_SwinB_cfg_coop_after_text.py \
 --experiments 1 \
---make_runs_comparable
+--make_runs_comparable \
+--save_results \
+--save_log
 """
