@@ -1,9 +1,6 @@
 # Copyright (c) 2022 IDEA. All Rights Reserved.
 # ------------------------------------------------------------------------
 import os
-# Set environment variable to suppress tokenizers parallelism warnings
-os.environ["TOKENIZERS_PARALLELISM"] = "false"
-
 import argparse
 from collections import defaultdict
 import datetime
@@ -35,6 +32,8 @@ from engine import evaluate#, train_one_epoch
 from groundingdino.util.utils import clean_state_dict
 
 from pycocotools.coco import COCO
+
+import wandb
 
 def get_args_parser():
     parser = argparse.ArgumentParser('Set transformer detector', add_help=False)
@@ -77,6 +76,7 @@ def get_args_parser():
     parser.add_argument('--find_unused_params', action='store_true')
     parser.add_argument('--save_results', action='store_true')
     parser.add_argument('--save_log', action='store_true')
+    parser.add_argument('--wandb_log', action='store_true')
 
     # distributed training
     parser.add_argument('--world_size', default=1, type=int, help='number of distributed processes')
@@ -132,15 +132,39 @@ def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
         targets = [{k: v.to(device) for k, v in t.items() if torch.is_tensor(v)} for t in targets]
         with torch.cuda.amp.autocast(enabled=args.amp):
             outputs = model(samples, captions=captions[:samples.tensors.shape[0]]) # reshape to manage drop_last=False
+            
+            # cls loss just considering the original class textual description
             if model.prompt_learner and args.cls_loss_without_ctx:
-                # TODO: check if this is correct
                 new_captions = model.add_ctx_tokens_to_captions(captions[:samples.tensors.shape[0]])
                 loss_dict = criterion(outputs, targets, cap_list[:samples.tensors.shape[0]], new_captions)
+
+            # cls loss just considering the context tokens
+            elif model.prompt_learner and args.cls_loss_just_ctx:
+                new_captions, new_cap_list = model.add_ctx_tokens_to_both(captions[:samples.tensors.shape[0]], cap_list[:samples.tensors.shape[0]])
+                # TODO: make this a function
+                just_ctx_cap_list = []
+                for orig_b, new_b in zip(cap_list[:samples.tensors.shape[0]], new_cap_list):
+                    just_ctx_cap_list_b = []
+                    for orig, new in zip (orig_b, new_b):
+                        # remove the first occurrence of orig in new
+                        if orig and orig in new:
+                            just_ctx = new.replace(orig, '', 1).strip()
+                        else:
+                            just_ctx = new
+                        just_ctx_cap_list_b.append(just_ctx)
+                    just_ctx_cap_list.append(just_ctx_cap_list_b)
+                loss_dict = criterion(outputs, targets, just_ctx_cap_list, new_captions)
+
+            # wrong cls loss
+            elif model.prompt_learner and args.cls_loss_wrong:
+                loss_dict = criterion(outputs, targets, cap_list[:samples.tensors.shape[0]], captions[:samples.tensors.shape[0]])
+
+            # cls loss considering both context and original class textual description (default)
             elif model.prompt_learner:
                 new_captions, new_cap_list = model.add_ctx_tokens_to_both(captions[:samples.tensors.shape[0]], cap_list[:samples.tensors.shape[0]])
                 loss_dict = criterion(outputs, targets, new_cap_list, new_captions)
             else:
-                loss_dict = criterion(outputs, targets, cap_list[:samples.tensors.shape[0]], captions[:samples.tensors.shape[0]])
+                raise Exception("Unrecognized configuration for the loss.")
 
             weight_dict = criterion.weight_dict
 
@@ -306,7 +330,7 @@ def train(args, cfg=None):
         "anno": os.path.join(args.dataset_path, "train", f"_annotations.coco.{cfg.shots}shots.json")
     }
     
-    image_set = "train" # use train_reg instead of train to disable augmentation
+    image_set = "train" # use train_reg instead of train to disable augmentation (fix resize + normalization)
     logger.info(f"image_set used (it influences the augmentation): {image_set}")
     dataset_train = build(image_set=image_set, args=args, datasetinfo=datasetinfo_train)
     #dataset_train = build(image_set=image_set, args=args, datasetinfo=datasetinfo_train)
@@ -330,7 +354,7 @@ def train(args, cfg=None):
     if not args.eval:
         #batch_sampler_train = torch.utils.data.BatchSampler(sampler_train, args.batch_size, drop_last=True)
         batch_sampler_train = torch.utils.data.BatchSampler(sampler_train, args.batch_size, drop_last=False) # TODO: drop_last=True?
-        data_loader_train = DataLoader(dataset_train, batch_sampler=batch_sampler_train, collate_fn=utils.collate_fn, num_workers=args.num_workers)
+        data_loader_train = DataLoader(dataset_train, batch_sampler=batch_sampler_train, collate_fn=utils.collate_fn, num_workers=args.num_workers) # shuffle=False
 
     data_loader_val = DataLoader(dataset_val, 4, sampler=sampler_val, drop_last=False, collate_fn=utils.collate_fn, num_workers=args.num_workers)
     logger.info(f"datasets created")
@@ -463,6 +487,14 @@ def train(args, cfg=None):
             **{f'test_{k}': v for k, v in test_stats.items()},
         }
 
+        if args.wandb_log:
+            test_stats_names = ["AP", "AP50", "AP75", "APs", "APm", "APl"]
+            test_stats_values = test_stats['coco_eval_bbox'][:6] # just AP
+            log_stats = {
+                **{f'train_{k}': v for k, v in train_stats.items()},
+                **{f'test_{k}': v for k, v in zip(test_stats_names, test_stats_values)}
+            }
+            wandb.log(log_stats, step=epoch)
 
         try:
             log_stats.update({'now_time': str(datetime.datetime.now())})
@@ -625,10 +657,20 @@ if __name__ == '__main__':
             import cProfile
             import pstats
 
+            if args.wandb_log:
+                wandb.init(
+                    project="groundingdinocoop",
+                    name=args.output_dir,
+                    config={**vars(args), **cfg._cfg_dict.to_dict()}
+                )
+
             with cProfile.Profile() as pr:
                 train(args, cfg)
             stats = pstats.Stats(pr)
-            stats.sort_stats(pstats.SortKey.CUMULATIVE).print_stats(30) 
+            stats.sort_stats(pstats.SortKey.CUMULATIVE).print_stats(50)
+
+            if args.wandb_log:
+                wandb.finish()
             """ 
             stats.dump_stats(os.path.join(output_dir, "profile_stats.prof")) 
             """

@@ -11,7 +11,7 @@
             "program": "${workspaceFolder}/GroundingDINO/train_roboflow_nshots_GroundingDINOCoOp.py",
             "cwd": "${workspaceFolder}/GroundingDINO",
             "args": [
-                "--config_file", "./groundingdino/config/GroungingDINO_SwinB_cfg_coop_after_text.py",
+                "--config_file", "./groundingdino/config/GroungingDINO_SwinB_cfg_coop_after_text_cls_loss_wrong.py",
                 "--experiments", "1",
                 "--make_runs_comparable"
             ],

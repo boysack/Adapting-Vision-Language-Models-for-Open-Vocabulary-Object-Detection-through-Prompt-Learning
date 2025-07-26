@@ -1,9 +1,6 @@
 # [ADDED]
 
 import os
-# Set environment variable to suppress tokenizers parallelism warnings
-os.environ["TOKENIZERS_PARALLELISM"] = "false"
-
 import argparse
 import json
 import sys
@@ -170,7 +167,7 @@ class PostProcessCocoGrounding(nn.Module):
 
         return results
 
-
+@torch.no_grad()
 def evaluation_loop(args, datasets_base_folder, dataset_folder_name, output_base_folder, split="valid"):
     # config
     cfg = SLConfig.fromfile(args.config_file)
@@ -184,6 +181,8 @@ def evaluation_loop(args, datasets_base_folder, dataset_folder_name, output_base
         model = load_model(args.config_file, args.checkpoint_path)
     model = model.to(args.device)
     model = model.eval()
+    for param in model.parameters():
+        param.requires_grad = False
 
     # build dataloader
     # NOTE: T.RandomResize just resize everything to the same size, since the list have one dimension

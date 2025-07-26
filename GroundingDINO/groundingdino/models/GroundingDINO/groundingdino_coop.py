@@ -228,6 +228,7 @@ class GroundingDINOCoOp(nn.Module):
 
             self.refpoint_embed = None
 
+        self._visual_cache = {}
         self._reset_parameters()
 
     def _reset_parameters(self):
@@ -239,6 +240,12 @@ class GroundingDINOCoOp(nn.Module):
     def set_image_tensor(self, samples: NestedTensor):
         if isinstance(samples, (list, torch.Tensor)):
             samples = nested_tensor_from_tensor_list(samples)
+        """ cache_key = self._get_cache_key(samples)
+        if cache_key in self._visual_cache:
+            self.features, self.poss = self._visual_cache[cache_key]
+        else:
+            self.features, self.poss = self.backbone(samples)
+            self._visual_cache[cache_key] = (self.features, self.poss) """
         self.features, self.poss = self.backbone(samples)
 
     def unset_image_tensor(self):
@@ -282,7 +289,7 @@ class GroundingDINOCoOp(nn.Module):
         tokenized = self.tokenizer(captions, padding="longest", return_tensors="pt").to(
             samples.device
         )
-
+    
         # from Open-GroundingDINO
         one_hot_token = tokenized
         #####
@@ -291,7 +298,7 @@ class GroundingDINOCoOp(nn.Module):
             text_self_attention_masks,
             position_ids,
             cate_to_token_mask_list,
-        ) = generate_masks_with_special_tokens_and_transfer_map(
+        ) = generate_masks_with_special_tokens_and_transfer_map( # tokenizer not used
             tokenized, self.specical_tokens, self.tokenizer
         )
 
@@ -336,9 +343,17 @@ class GroundingDINOCoOp(nn.Module):
             encoded_text = self.feat_map(bert_output["last_hidden_state"])  # bs, 195, d_model
 
         elif self.prompt_learner_level == "after_text":
-            bert_output = self.bert(**tokenized_for_encoder)  # bs, 195, 768
+            # the problem here is that bert process anyway the whole tokens, even with the unused one, so the attention is screwed
+
+            orig_tokenized, orig_tokenized_for_encoder = self.prepare_for_encoder(orig_captions)
+            one_hot_token = orig_tokenized
+            bert_output = self.bert(**orig_tokenized_for_encoder)  # bs, 195, 768
             encoded_text = self.feat_map(bert_output["last_hidden_state"])  # bs, 195, d_model
-            encoded_text = self.prompt_learner(encoded_text, position_ids) # bs, 195, d_model
+            encoded_text = self.prompt_learner(encoded_text, orig_tokenized_for_encoder["position_ids"], add_ctx = True) # bs, 195, d_model
+
+            """ bert_output = self.bert(**tokenized_for_encoder)  # bs, 195, 768
+            encoded_text = self.feat_map(bert_output["last_hidden_state"])  # bs, 195, d_model
+            encoded_text = self.prompt_learner(encoded_text, position_ids, add_ctx = True) # bs, 195, d_model """
         else:
             raise ValueError(f"Unknown prompt_learner_level: {self.prompt_learner_level}")
 
@@ -452,7 +467,7 @@ class GroundingDINOCoOp(nn.Module):
             out['interm_outputs_for_matching_pre'] = {'pred_logits': interm_class, 'pred_boxes': init_box_proposal}
 
         ######
-        out['token']=one_hot_token
+        out['token'] = one_hot_token
 
         unset_image_tensor = kw.get('unset_image_tensor', True)
         if unset_image_tensor:
@@ -513,6 +528,46 @@ class GroundingDINOCoOp(nn.Module):
         new_captions = self.add_ctx_tokens_to_captions(captions)
         new_category_list = self.add_ctx_tokens_to_cat_list(category_list)
         return new_captions, new_category_list
+
+    def prepare_for_encoder(self, captions, device="cuda"):
+        tokenized = self.tokenizer(captions, padding="longest", return_tensors="pt").to(device)
+        
+        (
+            text_self_attention_masks,
+            position_ids,
+            cate_to_token_mask_list,
+        ) = generate_masks_with_special_tokens_and_transfer_map( # tokenizer not used
+            tokenized, self.specical_tokens, self.tokenizer
+        )
+
+        if text_self_attention_masks.shape[1] > self.max_text_len:
+            text_self_attention_masks = text_self_attention_masks[
+                :, : self.max_text_len, : self.max_text_len
+            ]
+            position_ids = position_ids[:, : self.max_text_len]
+            tokenized["input_ids"] = tokenized["input_ids"][:, : self.max_text_len]
+            tokenized["attention_mask"] = tokenized["attention_mask"][:, : self.max_text_len]
+            tokenized["token_type_ids"] = tokenized["token_type_ids"][:, : self.max_text_len]
+
+        # extract text embeddings
+        if self.sub_sentence_present:
+            tokenized_for_encoder = {k: v for k, v in tokenized.items() if k != "attention_mask"}
+            tokenized_for_encoder["attention_mask"] = text_self_attention_masks
+            tokenized_for_encoder["position_ids"] = position_ids
+        else:
+            # import ipdb; ipdb.set_trace()
+            tokenized_for_encoder = tokenized
+
+        return tokenized, tokenized_for_encoder
+
+    @staticmethod
+    def _get_cache_key(samples):
+        # You can use a hash of the tensor, or a user-provided key
+        # For simplicity, let's use the tensor's bytes (works for small batches)
+        return hash(samples.tensors.cpu().numpy().tobytes())
+
+    def clear_visual_cache(self):
+        self._visual_cache.clear()
 
 @MODULE_BUILD_FUNCS.registe_with_name(module_name="groundingdinocoop")
 def build_groundingdinocoop(args):
@@ -683,13 +738,17 @@ class PromptLearner(nn.Module):
         self.ctx = nn.Parameter(ctx_vectors)
         self.n_ctx = n_ctx
 
-    def forward(self, embeddings, position_ids):
+    def forward(self, embeddings, position_ids, add_ctx=False):
         """
         Replace, for each position where position_ids == 0 (except the first and last, i.e. [CLS] and [SEP]), 
         the next n_ctx vectors in the embeddings matrix with self.ctx.
         """
         ctx = self.ctx
         n_ctx = self.n_ctx
+        if add_ctx:
+            embeddings = self.expand_embs_with_ctx(embeddings, position_ids)
+            position_ids = self.expand_pids_with_ctx(position_ids)
+
         batch_size = embeddings.shape[0]
         seq_len = embeddings.shape[1]
 
@@ -724,6 +783,55 @@ class PromptLearner(nn.Module):
             new_embeddings[i] = emb
 
         return new_embeddings
+
+    def expand_embs_with_ctx(self, embeddings, position_ids):
+        batch_size, _ = position_ids.shape
+        dim = embeddings.shape[2]
+        n_ctx = self.n_ctx
+        
+        ctx_embeddings = []
+        for b in range(batch_size):
+            ctx_embs = []
+            pids = position_ids[b]
+            embs = embeddings[b]
+            zero_indices = (pids == 0).nonzero(as_tuple=True)[0]
+            next_i = -1
+            for ii, i in enumerate(zero_indices):
+                if i == 0 or i == len(pids)-1:
+                    ctx_embs.append(embs[i].unsqueeze(0))
+                else:
+                    next_i = zero_indices[ii+1]
+                    ctx_embs.append(torch.zeros(n_ctx, dim, device=embs.device, dtype=embs.dtype))
+                    ctx_embs.append(embs[i:next_i])
+            ctx_embeddings.append(torch.cat(ctx_embs, dim=0))
+        
+        ctx_embeddings = torch.stack(ctx_embeddings, dim=0)
+
+        return ctx_embeddings
+            
+
+    def expand_pids_with_ctx(self, position_ids):
+        batch_size, _ = position_ids.shape
+        n_ctx = self.n_ctx
+
+        #ctx_embeddings, ctx_position_ids
+        ctx_position_ids = []
+        for b in range(batch_size):
+            ctx_pids = []
+            pids = position_ids[b]
+            zero_indices = (pids == 0).nonzero(as_tuple=True)[0]
+            next_i = -1
+            for ii, i in enumerate(zero_indices):
+                if i == 0 or i == len(pids)-1: # this include the case in which len(pids)==2s
+                    ctx_pids.append(pids[i])
+                else:
+                    next_i = zero_indices[ii+1]
+                    ctx_pids.extend(pids[i:next_i])
+                    ctx_pids.extend([pids[next_i-1]+j+1 for j in range(n_ctx)])
+            ctx_position_ids.append(torch.tensor(ctx_pids))
+        
+        ctx_position_ids = torch.stack(ctx_position_ids, dim=0)
+        return ctx_position_ids # return as a tensor??
  
 class SetCriterion(nn.Module):
     def __init__(self, matcher, weight_dict, focal_alpha,focal_gamma, losses):
@@ -788,7 +896,7 @@ class SetCriterion(nn.Module):
     def token_sigmoid_binary_focal_loss(self, outputs, targets, indices, num_boxes):
         pred_logits=outputs['pred_logits']
         new_targets=outputs['one_hot'].to(pred_logits.device) # bs, 900, 256 containing a mask with the matched class pattern
-        text_mask=outputs['text_mask'] # 1 till the sentence ends
+        text_mask=outputs['text_mask'] # 1 till the sentence ends TODO: check if this is correct
 
         assert (new_targets.dim() == 3)
         assert (pred_logits.dim() == 3)  # batch x from x to
@@ -990,7 +1098,7 @@ class PostProcess(nn.Module):
         caption = " . ".join(cat_list) + ' .'
         tokenized = self.tokenizer(caption, padding="longest", return_tensors="pt")
         label_list = torch.arange(len(cat_list))
-        pos_map=create_positive_map(tokenized,label_list,cat_list,caption)
+        pos_map=create_positive_map(tokenized, label_list, cat_list, caption)
         # build a mapping from label_id to pos_map
         """ 
         if args.use_coco_eval:
@@ -1072,9 +1180,12 @@ def create_positive_map(tokenized, tokens_positive, cat_list, caption):
     """construct a map such that positive_map[i,j] = True iff box i is associated to token j"""
     positive_map = torch.zeros((len(tokens_positive), 256), dtype=torch.float)
 
+    # added
+    end_ind = 0 # used to implement only context loss
     for j,label in enumerate(tokens_positive):
 
-        start_ind = caption.find(cat_list[label])
+        #start_ind = caption.find(cat_list[label])
+        start_ind = caption.find(cat_list[label], end_ind) # find starting from the last end_ind (used in cls_loss_just_token config, since all ctx the same)
         end_ind = start_ind + len(cat_list[label]) - 1
         beg_pos = tokenized.char_to_token(start_ind)
         try:

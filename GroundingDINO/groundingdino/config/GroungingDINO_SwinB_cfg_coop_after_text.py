@@ -178,15 +178,19 @@ dn_scalar = 100
 shots = 4
 
 #n_ctx = 16
-n_ctx = 8
+#n_ctx = 8
 #n_ctx = 4
-#n_ctx = 1
+n_ctx = 1
 ctx_init = ""
 csc = False
 prompt_learner_level = "after_text"
 initialize_from_unused = True
 
-cls_loss_without_ctx = False
+cls_loss_without_ctx = True
+cls_loss_just_ctx = False
+cls_loss_wrong = False
+
+assert sum([cls_loss_without_ctx, cls_loss_just_ctx, cls_loss_wrong]) <= 1, "Only one or none of cls_loss_without_ctx, cls_loss_just_ctx, cls_loss_wrong can be True"
 
 model_desc = (
     f"{modelname}-"
@@ -196,7 +200,9 @@ model_desc = (
     f"shots_{shots}-"
     f"{'cs' if csc else 'u'}ctx_{'str_init' if ctx_init else str(n_ctx)}-"
     f"{prompt_learner_level}"
-    f"{'-cls_loss_wo_ctx' if cls_loss_coef else ''}"
+    f"{'-cls_loss_wo_ctx' if cls_loss_without_ctx else ''}"
+    f"{'-cls_loss_just_ctx' if cls_loss_just_ctx else ''}"
+    f"{'-cls_loss_wrong' if cls_loss_wrong else ''}"
 )
 
 unfreeze_keywords = ["prompt_learner", "ctx"]
