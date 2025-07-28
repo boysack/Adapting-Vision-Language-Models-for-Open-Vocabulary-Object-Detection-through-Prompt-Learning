@@ -11,9 +11,23 @@
             "program": "${workspaceFolder}/GroundingDINO/train_roboflow_nshots_GroundingDINOCoOp.py",
             "cwd": "${workspaceFolder}/GroundingDINO",
             "args": [
-                "--config_file", "./groundingdino/config/GroungingDINO_SwinB_cfg_coop_after_text_cls_loss_wrong.py",
+                "--config_file", "./groundingdino/config/GroungingDINO_SwinB_cfg_coop_after_text__csc.py",
                 "--experiments", "1",
                 "--make_runs_comparable"
+            ],
+            "console": "integratedTerminal"
+        },
+        {
+            "name": "val_roboflow_GroundingDINOCoOp",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/GroundingDINO/val_roboflow_GroundingDINO.py",
+            "cwd": "${workspaceFolder}/GroundingDINO",
+            "args": [
+                "-c", "./groundingdino/config/GroungingDINO_SwinB_cfg_coop_after_text.py",
+                "-p", "weights/groundingdino_swinb_cogcoor.pth",
+                "-e", "groundingdinocoop-swin_B_384_22k-bert-base-uncased-lr_02-shots_4-uctx_8-after_text-seed_42-1",
+                "--prompt_checkpoint_name", "prompt_checkpoint_best.pth"
             ],
             "console": "integratedTerminal"
         }

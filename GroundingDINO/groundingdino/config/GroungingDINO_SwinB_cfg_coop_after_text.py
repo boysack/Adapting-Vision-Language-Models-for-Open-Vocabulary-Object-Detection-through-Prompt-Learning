@@ -95,12 +95,6 @@ data_aug_scale_overlap = None
 #sub_sentence_present = True
 max_labels = 50                               # pos + neg
 
-lr = 0.02                                      
-#lr = 0.01
-#lr = 0.005
-#lr = 0.002     # coop lr
-#lr = 0.0001    # base learning rate
-
 #backbone_freeze_keywords = None               # only for gdino backbone
 #freezing everything except the prompt learner inside the training script
 # TODO: configurate the freezing inside the config file to be cleaner
@@ -175,18 +169,24 @@ use_detached_boxes_dec_out = False
 use_coco_eval = True
 dn_scalar = 100
 
+#lr = 0.02                                  
+#lr = 0.01
+#lr = 0.005
+lr = 0.002     # coop lr
+#lr = 0.0001    # base learning rate
+
 shots = 4
 
 #n_ctx = 16
-#n_ctx = 8
+n_ctx = 8
 #n_ctx = 4
-n_ctx = 1
+#n_ctx = 1
 ctx_init = ""
 csc = False
 prompt_learner_level = "after_text"
 initialize_from_unused = True
 
-cls_loss_without_ctx = True
+cls_loss_without_ctx = False
 cls_loss_just_ctx = False
 cls_loss_wrong = False
 
@@ -203,7 +203,8 @@ model_desc = (
     f"{'-cls_loss_wo_ctx' if cls_loss_without_ctx else ''}"
     f"{'-cls_loss_just_ctx' if cls_loss_just_ctx else ''}"
     f"{'-cls_loss_wrong' if cls_loss_wrong else ''}"
+    f"{'-wo_bbox_giou' if bbox_loss_coef == 0 and giou_loss_coef == 0 else '-wo_bbox' if bbox_loss_coef == 0 else '-wo_giou' if giou_loss_coef == 0 else ''}"
 )
 
 unfreeze_keywords = ["prompt_learner", "ctx"]
-warmup_epochs = 1
+warmup_epochs = 10

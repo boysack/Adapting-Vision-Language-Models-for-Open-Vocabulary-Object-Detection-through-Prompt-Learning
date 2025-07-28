@@ -238,6 +238,10 @@ def evaluation_loop(args, datasets_base_folder, dataset_folder_name, output_base
         results = postprocessor(outputs, orig_target_sizes)
         cocogrounding_res = {
             target["image_id"]: output for target, output in zip(targets, results)}
+        # TODO: check if correct
+        for output in cocogrounding_res.values():
+            if 'labels' in output:
+                output['labels'] = output['labels'] + 1
         evaluator.update(cocogrounding_res)
 
         if (i+1) % 30 == 0:

@@ -193,6 +193,11 @@ def evaluate(model, criterion, postprocessors, data_loader, base_ds, device, out
 
         res = {target['image_id'].item(): output for target, output in zip(targets, results)}
 
+        # TODO: check if correct
+        for output in res.values():
+            if 'labels' in output:
+                output['labels'] = output['labels'] + 1
+
         if coco_evaluator is not None:
             coco_evaluator.update(res)
 

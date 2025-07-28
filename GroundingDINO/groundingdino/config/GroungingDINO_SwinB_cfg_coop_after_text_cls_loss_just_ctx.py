@@ -203,6 +203,7 @@ model_desc = (
     f"{'-cls_loss_wo_ctx' if cls_loss_without_ctx else ''}"
     f"{'-cls_loss_just_ctx' if cls_loss_just_ctx else ''}"
     f"{'-cls_loss_wrong' if cls_loss_wrong else ''}"
+    f"{'-wo_bbox_giou' if bbox_loss_coef == 0 and giou_loss_coef == 0 else '-wo_bbox' if bbox_loss_coef == 0 else '-wo_giou' if giou_loss_coef == 0 else ''}"
 )
 
 unfreeze_keywords = ["prompt_learner", "ctx"]

@@ -12,6 +12,7 @@ from pathlib import Path
 import sys
 from typing import Iterable
 from xxlimited import new
+from groundingdino.models.GroundingDINO.groundingdino_coop import get_caption_mode
 import numpy as np
 import torch
 from torch.optim.lr_scheduler import SequentialLR
@@ -129,11 +130,14 @@ def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
         samples = samples.to(device)
         """ captions = [t["caption"] for t in targets]
         cap_list = [t["cap_list"] for t in targets] """
+        # TODO: maybe remove 1 to labels here
         targets = [{k: v.to(device) for k, v in t.items() if torch.is_tensor(v)} for t in targets]
         with torch.cuda.amp.autocast(enabled=args.amp):
             outputs = model(samples, captions=captions[:samples.tensors.shape[0]]) # reshape to manage drop_last=False
+            tokenized, _, new_cap_list, new_captions = get_caption_mode(model, args, cap_list, captions)
             
-            # cls loss just considering the original class textual description
+            outputs['token'] = tokenized
+            """ # cls loss just considering the original class textual description
             if model.prompt_learner and args.cls_loss_without_ctx:
                 new_captions = model.add_ctx_tokens_to_captions(captions[:samples.tensors.shape[0]])
                 loss_dict = criterion(outputs, targets, cap_list[:samples.tensors.shape[0]], new_captions)
@@ -164,8 +168,10 @@ def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
                 new_captions, new_cap_list = model.add_ctx_tokens_to_both(captions[:samples.tensors.shape[0]], cap_list[:samples.tensors.shape[0]])
                 loss_dict = criterion(outputs, targets, new_cap_list, new_captions)
             else:
-                raise Exception("Unrecognized configuration for the loss.")
+                raise Exception("Unrecognized configuration for the loss.") """
 
+            loss_dict = criterion(outputs, targets, new_cap_list[:samples.tensors.shape[0]], new_captions[:samples.tensors.shape[0]])
+        
             weight_dict = criterion.weight_dict
 
             losses = sum(loss_dict[k] * weight_dict[k] for k in loss_dict.keys() if k in weight_dict)
@@ -490,11 +496,20 @@ def train(args, cfg=None):
         if args.wandb_log:
             test_stats_names = ["AP", "AP50", "AP75", "APs", "APm", "APl"]
             test_stats_values = test_stats['coco_eval_bbox'][:6] # just AP
-            log_stats = {
-                **{f'train_{k}': v for k, v in train_stats.items()},
-                **{f'test_{k}': v for k, v in zip(test_stats_names, test_stats_values)}
+            train_stats_wandb = {
+                                (
+                                    f'interm_loss/{k}' if k.split("_")[-1] == "interm"
+                                    else f'unscaled_loss/{k}' if k.split("_")[-1] == "unscaled"
+                                    else f'aux_loss/{k}' if k.split("_")[-1].isdigit()
+                                    else f'loss/{k}'
+                                ): v
+                                    for k, v in train_stats.items()
+                                }
+            log_wdb = {
+                **{k:v for k,v in train_stats_wandb.items()},
+                **{f'test/{k}': v for k, v in zip(test_stats_names, test_stats_values)}
             }
-            wandb.log(log_stats, step=epoch)
+            wandb.log(log_wdb, step=epoch)
 
         try:
             log_stats.update({'now_time': str(datetime.datetime.now())})

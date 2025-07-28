@@ -38,6 +38,7 @@ from groundingdino.util.misc import (
 from groundingdino.util.utils import get_phrases_from_posmap
 from groundingdino.util.visualizer import COCOVisualizer
 from groundingdino.util.vl_utils import create_positive_map_from_span
+from pycocotools.coco import COCO
 
 from ..registry import MODULE_BUILD_FUNCS
 from .backbone import build_backbone
@@ -81,8 +82,14 @@ class GroundingDINOCoOp(nn.Module):
         n_ctx=4,
         ctx_init="",
         csc=False,   # class-specific context
+        n_cls=None,
         prompt_learner_level="before_text",
-        initialize_from_unused=True
+        initialize_from_unused=True,
+
+        # loss setup
+        cls_loss_without_ctx = False,
+        cls_loss_just_ctx = False,
+        cls_loss_wrong = False
     ):
         """Initializes the model.
         Parameters:
@@ -122,6 +129,11 @@ class GroundingDINOCoOp(nn.Module):
         special_tokens = {"additional_special_tokens": [f"[unused{i}]" for i in range(999)]}
         self.tokenizer.add_special_tokens(special_tokens)
 
+        # loss setup parameters
+        self.cls_loss_without_ctx = cls_loss_without_ctx
+        self.cls_loss_just_ctx = cls_loss_just_ctx
+        self.cls_loss_wrong = cls_loss_wrong
+
         # CoOp module
         self.n_ctx = n_ctx
         self.ctx_init = ctx_init
@@ -136,7 +148,7 @@ class GroundingDINOCoOp(nn.Module):
         """
         
         ctx_dim = self.bert.config.hidden_size if prompt_learner_level == "before_text" else self.hidden_dim
-        self.prompt_learner = PromptLearner(n_ctx, ctx_dim, prompt_learner_level, ctx_init, self.tokenizer, self.bert.embeddings, initialize_from_unused=initialize_from_unused)
+        self.prompt_learner = PromptLearner(n_ctx, ctx_dim, prompt_learner_level, ctx_init, self.tokenizer, self.bert.embeddings, csc=csc, n_cls=n_cls, initialize_from_unused=initialize_from_unused)
 
         self.bert = BertModelWarper(bert_model=self.bert)
         
@@ -345,8 +357,8 @@ class GroundingDINOCoOp(nn.Module):
         elif self.prompt_learner_level == "after_text":
             # the problem here is that bert process anyway the whole tokens, even with the unused one, so the attention is screwed
 
-            orig_tokenized, orig_tokenized_for_encoder = self.prepare_for_encoder(orig_captions)
-            one_hot_token = orig_tokenized
+            _, orig_tokenized_for_encoder = self.prepare_for_encoder(orig_captions)
+            # remove the ctx to make the output of bert being correct, as the context doesn't exists
             bert_output = self.bert(**orig_tokenized_for_encoder)  # bs, 195, 768
             encoded_text = self.feat_map(bert_output["last_hidden_state"])  # bs, 195, d_model
             encoded_text = self.prompt_learner(encoded_text, orig_tokenized_for_encoder["position_ids"], add_ctx = True) # bs, 195, d_model
@@ -487,18 +499,14 @@ class GroundingDINOCoOp(nn.Module):
     
     def add_ctx_tokens_to_captions(self, captions):        
         new_captions = []
-        if not self.csc:
-            for cap in captions:
-                words = [w.strip() for w in cap.split(" .") if w.strip()]
-                new_words = [
-                    " ".join([f"[unused{i}]" for i in range(self.n_ctx)]) + " " + w + " ."
-                    for w in words
-                ]
-                new_caption = (" ".join(new_words))
-                new_captions.append(new_caption)
-        else:
-            # TODO: implement csc
-            new_captions = captions
+        for cap in captions:
+            words = [w.strip() for w in cap.split(" .") if w.strip()]
+            new_words = [
+                (" ".join([f"[unused{i}]" for i in range(self.n_ctx*i, self.n_ctx*(i+1))]) if self.csc else " ".join([f"[unused{i}]" for i in range(self.n_ctx)])) + " " + w + " ."
+                for i, w in enumerate(words)
+            ]
+            new_caption = (" ".join(new_words))
+            new_captions.append(new_caption)
         return new_captions
 
     def add_ctx_tokens_to_cat_list(self, category_list):
@@ -507,16 +515,12 @@ class GroundingDINOCoOp(nn.Module):
         Returns: list of lists, each inner list contains category names with context tokens added before each category
         """
         new_category_lists = []
-        if not self.csc:
-            for categories in category_list:
-                new_words = [
-                    " ".join([f"[unused{i}]" for i in range(self.n_ctx)]) + " " + cat
-                    for cat in categories
-                ]
-                new_category_lists.append(new_words)
-        else:
-            # TODO: implement csc
-            new_category_lists = category_list
+        for categories in category_list:
+            new_words = [
+                (" ".join([f"[unused{i}]" for i in range(self.n_ctx*i, self.n_ctx*(i+1))]) if self.csc else " ".join([f"[unused{i}]" for i in range(self.n_ctx)])) + " " + cat
+                for i, cat in enumerate(categories)
+            ]
+            new_category_lists.append(new_words)
         return new_category_lists
 
     def add_ctx_tokens_to_both(self, captions, category_list):
@@ -604,8 +608,13 @@ def build_groundingdinocoop(args):
         n_ctx=args.n_ctx,
         ctx_init=args.ctx_init,
         csc=args.csc,
+        n_cls=args.n_cls,
         prompt_learner_level=args.prompt_learner_level,
         initialize_from_unused=args.initialize_from_unused,
+
+        cls_loss_without_ctx = args.cls_loss_without_ctx,
+        cls_loss_just_ctx = args.cls_loss_just_ctx,
+        cls_loss_wrong = args.cls_loss_wrong
     )
 
     matcher = build_matcher(args)
@@ -654,6 +663,17 @@ def build_groundingdinocoop(args):
 
     postprocessors = {'bbox': PostProcess(num_select=args.num_select, text_encoder_type=args.text_encoder_type, nms_iou_threshold=args.nms_iou_threshold, args=args, anno_path=args.anno_path)}
 
+    if args.anno_path is None:
+        raise ValueError("anno_path must be provided for PostProcess initialization")
+    coco = COCO(args.anno_path)
+    coco.dataset["categories"].pop(0) # remove first category (not meaningful)
+    category_dict = coco.loadCats(coco.getCatIds())
+    cap_list = [[item['name'] for item in category_dict]]
+    captions = [" . ".join(cl) + ' .' for cl in cap_list]
+
+    # match postprocessor config with model config
+    postprocessors["bbox"].positive_map = get_positive_map_mode(model, args, cap_list, captions)
+
     return model, criterion, postprocessors
 
 # TODO: add precision
@@ -692,6 +712,8 @@ class PromptLearner(nn.Module):
         self.ctx_init = ctx_init
         # dimension of context vectors
         self.ctx_dim = ctx_dim
+        # class-specific context
+        self.csc = csc
 
         if prompt_learner_level not in ["before_text", "after_text"]:
             raise ValueError(f"Unknown prompt_learner_level: {prompt_learner_level}")
@@ -705,34 +727,34 @@ class PromptLearner(nn.Module):
                                     torch.zeros(tokenized["input_ids"][:, 1:-1].shape, dtype=torch.int),
                                     tokenized["token_type_ids"][:, 1:-1]
                                 ).squeeze(0)
+            # TODO: is shape[1] the n_ctx or is the d_model? if last case, shape[0]
             n_ctx = ctx_vectors.shape[1] # used to adjust the number of context vectors for sub-words tokenizers
+            if csc and n_cls:
+                ctx_vector = ctx_vector.repeat(1, n_cls)
         
         else:
             # random initialization
-
-            # TODO: change the nesting order of this if statement -> a csc can be initialized from a string, but for now not supported
             if csc and n_cls:
-                # TODO: test this
-                # TODO: implement csc
                 print("Initializing class-specific contexts")
-                ctx_vectors = torch.empty(n_cls, n_ctx, ctx_dim)
+                #ctx_vectors = torch.empty(n_cls, n_ctx, ctx_dim)
+                ctx_vectors = torch.empty(n_ctx * n_cls, ctx_dim) #??
             else:
-                print("Initializing a generic context")
+                print("Initializing a universal context")
                 ctx_vectors = torch.empty(n_ctx, ctx_dim)
             
-            nn.init.normal_(ctx_vectors, std=std)
-            if des_norm is not None:
-                ctx_vectors = ctx_vectors * des_norm / ctx_vectors.norm(dim=-1, keepdim=True)
-            
             if initialize_from_unused and tokenizer and embedding_layer and prompt_learner_level == "before_text":
-                unused_string = " ".join([f"[unused{i}]" for i in range(n_ctx)])
+                # TODO: initialize_from_unused for after_text mod not implemented yet
+                unused_string = " ".join([f"[unused{i}]" for i in range(n_ctx * n_cls)]) if csc else " ".join([f"[unused{i}]" for i in range(n_ctx)])
                 tokenized = tokenizer(unused_string, padding="longest", return_tensors="pt")
                 ctx_vectors = embedding_layer(
                     tokenized["input_ids"][:, 1:-1], # remove [CLS] and [SEP] tokens
                     torch.zeros(tokenized["input_ids"][:, 1:-1].shape, dtype=torch.int),
                     tokenized["token_type_ids"][:, 1:-1]
                 ).squeeze(0)
-
+            else:
+                nn.init.normal_(ctx_vectors, std=std)
+                if des_norm is not None:
+                    ctx_vectors = ctx_vectors * des_norm / ctx_vectors.norm(dim=-1, keepdim=True)
         print(f"Number of context words (tokens): {n_ctx}")
 
         self.ctx = nn.Parameter(ctx_vectors)
@@ -769,6 +791,7 @@ class PromptLearner(nn.Module):
             raise ValueError(f"No valid positions found for context insertion: {len(zero_indices)} tokens found.")
 
         # replace the next n_ctx vectors starting at z_idx with ctx
+        cls_start = 0
         for z_idx in zero_indices:
             end_idx = z_idx + n_ctx
             # if end_idx exceeds sequence length, stop at seq_len-1 (before [SEP])
@@ -776,7 +799,9 @@ class PromptLearner(nn.Module):
                 end_idx = seq_len - 1
             ctx_len = end_idx - z_idx
             if ctx_len > 0:
-                emb[z_idx:end_idx, :] = ctx[:ctx_len, :]
+                emb[z_idx:end_idx, :] = ctx[cls_start:cls_start+ctx_len, :]
+                if self.csc:
+                    cls_start += ctx_len
 
         # restore batch dimension
         for i in range(batch_size):
@@ -1087,7 +1112,6 @@ class PostProcess(nn.Module):
         super().__init__()
         self.num_select = num_select
         self.tokenizer = get_tokenlizer.get_tokenlizer(text_encoder_type)
-        from pycocotools.coco import COCO
         if anno_path is None:
             raise ValueError("anno_path must be provided for PostProcess initialization")
         coco = COCO(anno_path)
@@ -1118,7 +1142,8 @@ class PostProcess(nn.Module):
         for i in range(pos_map.shape[0]):
             new_pos_map[i+1] = pos_map[i] # XXX: leave 0 to 0 class, ignoring it (?)
         
-        self.positive_map = new_pos_map
+        #self.positive_map = new_pos_map
+        self.positive_map = pos_map
         self.nms_iou_threshold=nms_iou_threshold
 
     @torch.no_grad()
@@ -1176,6 +1201,7 @@ class PostProcess(nn.Module):
         results = [{'scores': s, 'labels': l, 'boxes': b} for s, l, b in zip(scores, labels, boxes)]
         return results
 
+# tokenized, label_list, cap_list, caption
 def create_positive_map(tokenized, tokens_positive, cat_list, caption):
     """construct a map such that positive_map[i,j] = True iff box i is associated to token j"""
     positive_map = torch.zeros((len(tokens_positive), 256), dtype=torch.float)
@@ -1227,3 +1253,43 @@ def create_positive_map(tokenized, tokens_positive, cat_list, caption):
         # assert beg_pos is not None and end_pos is not None
         positive_map[j,beg_pos: end_pos + 1].fill_(1)
     return positive_map 
+
+def get_positive_map_mode(model, args, cap_list, captions):
+    tokenized,label_list, cap_list, captions = get_caption_mode(model, args, cap_list, captions)
+    # take just the first batch
+    return create_positive_map(tokenized[0], label_list[0], cap_list[0], captions[0])
+
+def get_caption_mode(model, args, cap_list, captions):
+    label_list = [torch.arange(len(cl)) for cl in cap_list]
+    
+    # just considering the original class textual description
+    if model.prompt_learner and args.cls_loss_without_ctx:
+        captions = model.add_ctx_tokens_to_captions(captions)
+    # cls loss just considering the context tokens
+    elif model.prompt_learner and args.cls_loss_just_ctx:
+        captions, new_cap_list = model.add_ctx_tokens_to_both(captions, cap_list)
+        # TODO: make this a function
+        just_ctx_cap_list = []
+        for orig_b, new_b in zip(cap_list, new_cap_list):
+            just_ctx_cap_list_b = []
+            for orig, new in zip (orig_b, new_b):
+                # remove the first occurrence of orig in new
+                if orig and orig in new:
+                    just_ctx = new.replace(orig, '', 1).strip()
+                else:
+                    just_ctx = new
+                just_ctx_cap_list_b.append(just_ctx)
+            just_ctx_cap_list.append(just_ctx_cap_list_b)
+        cap_list = new_cap_list
+
+    # wrong cls loss
+    elif model.prompt_learner and args.cls_loss_wrong:
+        pass
+    # cls loss considering both context and original class textual description (default)
+    elif model.prompt_learner:
+        captions, cap_list = model.add_ctx_tokens_to_both(captions, cap_list)
+    else:
+        raise Exception("Unrecognized configuration for the loss.")
+
+    tokenized = model.tokenizer(captions, padding="longest", return_tensors="pt")
+    return tokenized, label_list, cap_list, captions
