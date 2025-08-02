@@ -189,9 +189,10 @@ class GroundingDINOCoOp(nn.Module):
                 raise ValueError(f"Unknown prompt_learner_level. Choose among {PROMPT_LEARNER_LEVEL_DICT}")
         else:
             if ctx_init is not None:
-                ctx_init += " [unused0]"
-                _, ctx_init = self.prepare_for_encoder(ctx_init)
-            self.prompt_learner = PromptLearner(n_ctx, ctx_dim, prompt_learner_level, ctx_init, self.tokenizer, self.bert.embeddings, csc=csc, n_cls=n_cls, initialize_from_unused=initialize_from_unused)
+                ctx_init += " [unused0] ."
+                _, ctx_init = self.prepare_for_encoder([ctx_init])
+            self.prompt_learner = PromptLearner(n_ctx, ctx_dim, prompt_learner_level, ctx_init, self.tokenizer, self.bert.embeddings, nn.Sequential(self.bert, self.feat_map), csc=csc, n_cls=n_cls, initialize_from_unused=initialize_from_unused)
+            self.n_ctx = self.prompt_learner.n_ctx
 
 
 
@@ -810,7 +811,6 @@ class PromptLearner(nn.Module):
         tokenizer=None,
         embedding_layer=None,
         text_enc=None,
-        tokenized_for_encoder=None,
 
         # class-specific context
         csc=False,
@@ -846,13 +846,14 @@ class PromptLearner(nn.Module):
     
             if prompt_learner_level == "before_text" and embedding_layer:
                 ctx_vectors = embedding_layer(
-                                        ctx_init["input_ids"][:, 1:-1], # remove [CLS] and [SEP] tokens
-                                        ctx_init["token_type_ids"][:, 1:-1],
-                                        ctx_init["position_ids"],
+                                        ctx_init["input_ids"][:, 1:-3], # remove [CLS] and [SEP] tokens and the final dot (TODO: as below)
+                                        ctx_init["token_type_ids"][:, 1:-3],
+                                        ctx_init["position_ids"][1:-3],
                                     ).squeeze(0)
             elif prompt_learner_level == "after_text" and text_enc:
-                bert_output = text_enc[0](**ctx_init)
-                ctx_vector = text_enc[1](bert_output["last_hidden_state"])[:,1:-1].squeeze(0) # remove [CLS] and [SEP] tokens
+                text_enc.to("cuda") # TODO: do not hardcode
+                ctx_vectors = text_enc[0](**ctx_init)
+                ctx_vectors = text_enc[1](ctx_vectors["last_hidden_state"])[:,1:-3].squeeze(0) # remove [CLS] and [SEP] tokens and the final unused (placeholder) token and dot (TODO: the dot has been used to make generate_masks_with_special_tokens_and_transfer_map happy, so find a way to not use it)
             else:
                 raise ValueError("If ctx_init is provided, you have to pass embedding_layer if before_text, or text_enc if after_text.")
 
