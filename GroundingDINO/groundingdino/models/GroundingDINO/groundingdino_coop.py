@@ -178,7 +178,8 @@ class GroundingDINOCoOp(nn.Module):
                 init_normal.to("cuda")
             self.learnable_parameter_wrapper.init_parameters(init_normal)
             """
-            
+            self.n_ctx = 0
+
             if self.prompt_learner_level == "after_text":
                 # initialize parameters
                 self.text_forward_after(captions, captions) # device="cuda", take care
@@ -186,9 +187,10 @@ class GroundingDINOCoOp(nn.Module):
                 self.text_forward_before(captions)
             else:
                 raise ValueError(f"Unknown prompt_learner_level. Choose among {PROMPT_LEARNER_LEVEL_DICT}")
-            
-            self.n_ctx = 0
         else:
+            if ctx_init is not None:
+                ctx_init += " [unused0]"
+                _, ctx_init = self.prepare_for_encoder(ctx_init)
             self.prompt_learner = PromptLearner(n_ctx, ctx_dim, prompt_learner_level, ctx_init, self.tokenizer, self.bert.embeddings, csc=csc, n_cls=n_cls, initialize_from_unused=initialize_from_unused)
 
 
@@ -807,6 +809,8 @@ class PromptLearner(nn.Module):
         ctx_init="",
         tokenizer=None,
         embedding_layer=None,
+        text_enc=None,
+        tokenized_for_encoder=None,
 
         # class-specific context
         csc=False,
@@ -837,22 +841,28 @@ class PromptLearner(nn.Module):
             raise ValueError(f"Unknown prompt_learner_level: {prompt_learner_level}")
         
         # use given words to initialize context vectors
-        if ctx_init and tokenizer and embedding_layer and prompt_learner_level == "before_text":
+        if ctx_init:
             print(f"Initializing context from \'{ctx_init}\'")
-            tokenized = tokenizer(ctx_init, padding="longest", return_tensors="pt")
-            ctx_vectors = embedding_layer(
-                                    tokenized["input_ids"][:, 1:-1], # remove [CLS] and [SEP] tokens
-                                    torch.zeros(tokenized["input_ids"][:, 1:-1].shape, dtype=torch.int),
-                                    tokenized["token_type_ids"][:, 1:-1]
-                                ).squeeze(0)
-            # TODO: is shape[1] the n_ctx or is the d_model? if last case, shape[0]
-            n_ctx = ctx_vectors.shape[1] # used to adjust the number of context vectors for sub-words tokenizers
+    
+            if prompt_learner_level == "before_text" and embedding_layer:
+                ctx_vectors = embedding_layer(
+                                        ctx_init["input_ids"][:, 1:-1], # remove [CLS] and [SEP] tokens
+                                        ctx_init["token_type_ids"][:, 1:-1],
+                                        ctx_init["position_ids"],
+                                    ).squeeze(0)
+            elif prompt_learner_level == "after_text" and text_enc:
+                bert_output = text_enc[0](**ctx_init)
+                ctx_vector = text_enc[1](bert_output["last_hidden_state"])[:,1:-1].squeeze(0) # remove [CLS] and [SEP] tokens
+            else:
+                raise ValueError("If ctx_init is provided, you have to pass embedding_layer if before_text, or text_enc if after_text.")
+
+            n_ctx = ctx_vectors.shape[0]
             if csc and n_cls:
-                ctx_vector = ctx_vector.repeat(1, n_cls)
-        
+                    ctx_vector = ctx_vector.repeat(0, n_cls)
         else:
             if n_ctx <= 0:
                 raise ValueError("n_ctx must be greater than 0.")
+            
             # random initialization
             if csc and n_cls:
                 print("Initializing class-specific contexts")
