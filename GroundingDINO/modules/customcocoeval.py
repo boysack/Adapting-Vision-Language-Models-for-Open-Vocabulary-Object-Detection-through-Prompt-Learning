@@ -38,7 +38,9 @@ class CustomCOCOeval(COCOeval):
         if not np.isfinite(sum(results.values())):
             self._logger.info("Some metrics cannot be computed and is shown as NaN.")
 
+        # put < 1 if you want to retrieve even for datasets that have 1 class (will be the same as the generic AP)
         if class_names is None or len(class_names) <= 1:
+        #if class_names is None or len(class_names) < 1:
             return results
         # Compute per-category AP
         # from https://github.com/facebookresearch/Detectron/blob/a6a835f5b8208c45d0dce217ce9bbda915f44df7/detectron/datasets/json_dataset_evaluator.py#L222-L252 # noqa

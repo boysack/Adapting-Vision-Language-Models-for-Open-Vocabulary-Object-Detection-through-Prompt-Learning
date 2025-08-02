@@ -177,9 +177,9 @@ lr = 0.002     # coop lr
 shots = 4
 
 #n_ctx = 16
-#n_ctx = 8
+n_ctx = 8
 #n_ctx = 4
-n_ctx = 2
+#n_ctx = 2
 #n_ctx = 1
 ctx_init = ""
 csc = True
@@ -211,5 +211,7 @@ unfreeze_keywords = ["prompt_learner", "ctx"]
 warmup_epochs = 10
 
 #epochs = 100   # coop epoch
-epochs = 200   # coop epoch
+epochs = 201   # coop epoch
 #epochs = 5 # used for debugging
+
+eval_log_step = 5

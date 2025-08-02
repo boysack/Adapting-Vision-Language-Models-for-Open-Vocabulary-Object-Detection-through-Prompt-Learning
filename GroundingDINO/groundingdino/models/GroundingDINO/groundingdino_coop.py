@@ -51,6 +51,8 @@ from .bertwarper import (
 from .transformer import build_transformer
 from .utils import MLP, ContrastiveEmbed, sigmoid_focal_loss
 
+PROMPT_LEARNER_LEVEL_DICT = ["after_text", "before_text"]
+
 class GroundingDINOCoOp(nn.Module):
     """This is the Cross-Attention Detector module that performs object detection"""
 
@@ -89,7 +91,14 @@ class GroundingDINOCoOp(nn.Module):
         # loss setup
         cls_loss_without_ctx = False,
         cls_loss_just_ctx = False,
-        cls_loss_wrong = False
+        cls_loss_wrong = False,
+
+        # is detection
+        is_detection = True,
+
+        # encoder features training
+        text_enc_tuning = None,
+        captions = None # pass the vanilla version of the captions here to initialize the LearnableParameterWrapper
     ):
         """Initializes the model.
         Parameters:
@@ -119,15 +128,27 @@ class GroundingDINOCoOp(nn.Module):
         self.dn_label_noise_ratio = dn_label_noise_ratio
         self.dn_labelbook_size = dn_labelbook_size
 
+        # to use just a forward pass for detection task
+        self.is_detection = is_detection
+
         # bert
         self.tokenizer = get_tokenlizer.get_tokenlizer(text_encoder_type)
         self.bert = get_tokenlizer.get_pretrained_language_model(text_encoder_type)
         self.bert.pooler.dense.weight.requires_grad_(False)
         self.bert.pooler.dense.bias.requires_grad_(False)
 
+        # special tokens
+        self.specical_tokens = self.tokenizer.convert_tokens_to_ids(["[CLS]", "[SEP]", ".", "?"])
         # add learnable special tokens to correctly tokenize the captions
         special_tokens = {"additional_special_tokens": [f"[unused{i}]" for i in range(999)]}
         self.tokenizer.add_special_tokens(special_tokens)
+        
+        self.bert = BertModelWarper(bert_model=self.bert)
+        
+        self.feat_map = nn.Linear(self.bert.config.hidden_size, self.hidden_dim, bias=True)
+        nn.init.constant_(self.feat_map.bias.data, 0)
+        nn.init.xavier_uniform_(self.feat_map.weight.data)
+        # freeze
 
         # loss setup parameters
         self.cls_loss_without_ctx = cls_loss_without_ctx
@@ -138,27 +159,39 @@ class GroundingDINOCoOp(nn.Module):
         self.n_ctx = n_ctx
         self.ctx_init = ctx_init
         self.csc = csc
+        self.n_cls = n_cls
         self.prompt_learner_level = prompt_learner_level
+        self.ctx_dim = ctx_dim = self.bert.config.hidden_size if prompt_learner_level == "before_text" else self.hidden_dim
 
-        # used to initialize the prompt learner with the mean norm of the word_embeddings
-        """ with torch.no_grad():
-            token_embeds = self.bert.embeddings.word_embeddings.weight
-            average_norm = token_embeds.norm(dim=1).mean() 
-        self.prompt_learner = PromptLearner(self, n_ctx, ctx_init, self.bert.embeddings.word_embeddings.weight.shape[1], des_norm = average_norm)
-        """
-        
-        ctx_dim = self.bert.config.hidden_size if prompt_learner_level == "before_text" else self.hidden_dim
-        self.prompt_learner = PromptLearner(n_ctx, ctx_dim, prompt_learner_level, ctx_init, self.tokenizer, self.bert.embeddings, csc=csc, n_cls=n_cls, initialize_from_unused=initialize_from_unused)
+        # encoder features training
+        self.text_enc_tuning = text_enc_tuning
+        self.prompt_learner = None
+        self.learnable_parameter_wrapper = None
 
-        self.bert = BertModelWarper(bert_model=self.bert)
-        
-        self.feat_map = nn.Linear(self.bert.config.hidden_size, self.hidden_dim, bias=True)
-        nn.init.constant_(self.feat_map.bias.data, 0)
-        nn.init.xavier_uniform_(self.feat_map.weight.data)
-        # freeze
+        if self.text_enc_tuning == True:
+            self.learnable_parameter_wrapper = LearnableParameterWrapper()
+            # to test
+            """ 
+            init_normal = nn.init.normal_(torch.zeros((16,256)), std=0.02)
+            if torch.cuda.is_available():
+                self.to("cuda")
+                init_normal.to("cuda")
+            self.learnable_parameter_wrapper.init_parameters(init_normal)
+            """
+            
+            if self.prompt_learner_level == "after_text":
+                # initialize parameters
+                self.text_forward_after(captions, captions) # device="cuda", take care
+            elif self.prompt_learner_level == "before_text":
+                self.text_forward_before(captions)
+            else:
+                raise ValueError(f"Unknown prompt_learner_level. Choose among {PROMPT_LEARNER_LEVEL_DICT}")
+            
+            self.n_ctx = 0
+        else:
+            self.prompt_learner = PromptLearner(n_ctx, ctx_dim, prompt_learner_level, ctx_init, self.tokenizer, self.bert.embeddings, csc=csc, n_cls=n_cls, initialize_from_unused=initialize_from_unused)
 
-        # special tokens
-        self.specical_tokens = self.tokenizer.convert_tokens_to_ids(["[CLS]", "[SEP]", ".", "?"])
+
 
         # prepare input projection layers
         if num_feature_levels > 1:
@@ -240,7 +273,6 @@ class GroundingDINOCoOp(nn.Module):
 
             self.refpoint_embed = None
 
-        self._visual_cache = {}
         self._reset_parameters()
 
     def _reset_parameters(self):
@@ -252,12 +284,6 @@ class GroundingDINOCoOp(nn.Module):
     def set_image_tensor(self, samples: NestedTensor):
         if isinstance(samples, (list, torch.Tensor)):
             samples = nested_tensor_from_tensor_list(samples)
-        """ cache_key = self._get_cache_key(samples)
-        if cache_key in self._visual_cache:
-            self.features, self.poss = self._visual_cache[cache_key]
-        else:
-            self.features, self.poss = self.backbone(samples)
-            self._visual_cache[cache_key] = (self.features, self.poss) """
         self.features, self.poss = self.backbone(samples)
 
     def unset_image_tensor(self):
@@ -272,6 +298,10 @@ class GroundingDINOCoOp(nn.Module):
 
     def init_ref_points(self, use_num_queries):
         self.refpoint_embed = nn.Embedding(use_num_queries, self.query_dim)
+
+    def unset_text_features(self, tokenized, text_dict):
+        self.tokenized = tokenized
+        self.text_dict = text_dict
 
     def forward(self, samples: NestedTensor, targets: List = None, **kw):
         """The forward expects a NestedTensor, which consists of:
@@ -289,119 +319,11 @@ class GroundingDINOCoOp(nn.Module):
                             dictionnaries containing the two above keys for each decoder layer.
         """
         if targets is None:
-            orig_captions = kw["captions"]
-            captions = self.add_ctx_tokens_to_captions(orig_captions)
+            captions = kw["captions"]
         else:
-            # TODO: check what happend in this case
-            captions = orig_captions = [t["caption"] for t in targets]
-            #orig_captions = [t["caption"] for t in targets]
-            #captions = self.add_ctx_tokens_to_captions(orig_captions)
+            captions = [t["caption"] for t in targets]
 
-        # encoder texts
-        tokenized = self.tokenizer(captions, padding="longest", return_tensors="pt").to(
-            samples.device
-        )
-    
-        # from Open-GroundingDINO
-        one_hot_token = tokenized
-        #####
-        
-        (
-            text_self_attention_masks,
-            position_ids,
-            cate_to_token_mask_list,
-        ) = generate_masks_with_special_tokens_and_transfer_map( # tokenizer not used
-            tokenized, self.specical_tokens, self.tokenizer
-        )
-
-        if text_self_attention_masks.shape[1] > self.max_text_len:
-            text_self_attention_masks = text_self_attention_masks[
-                :, : self.max_text_len, : self.max_text_len
-            ]
-            position_ids = position_ids[:, : self.max_text_len]
-            tokenized["input_ids"] = tokenized["input_ids"][:, : self.max_text_len]
-            tokenized["attention_mask"] = tokenized["attention_mask"][:, : self.max_text_len]
-            tokenized["token_type_ids"] = tokenized["token_type_ids"][:, : self.max_text_len]
-
-        # extract text embeddings
-        if self.sub_sentence_present:
-            tokenized_for_encoder = {k: v for k, v in tokenized.items() if k != "attention_mask"}
-            tokenized_for_encoder["attention_mask"] = text_self_attention_masks
-            tokenized_for_encoder["position_ids"] = position_ids
-        else:
-            # import ipdb; ipdb.set_trace()
-            tokenized_for_encoder = tokenized
-
-        # TODO: create an option for this in config
-        # build a single batch version of tokenized_for_encoder
-        """ single_tokenized_for_encoder = {}
-        batch_size = tokenized_for_encoder["input_ids"].shape[0]
-        for k, v in tokenized_for_encoder.items():
-            if isinstance(v, torch.Tensor) and v.dim() > 1:
-                single_tokenized_for_encoder[k] = v[:1]
-            else:
-                single_tokenized_for_encoder[k] = v
-        """
-
-        if self.prompt_learner_level == "before_text":
-            # TODO: 
-            #   check if calling word_embeddings() (so without position_embeddings summed, wihtout layer_norm, and wihtout dropout)
-            #   is beneficial or not (raw_embeddings)
-            raw_embeddings = self.bert.embeddings.word_embeddings(tokenized_for_encoder["input_ids"])
-            raw_embeddings = self.prompt_learner(raw_embeddings, position_ids)
-            bert_input = {k: v for k, v in tokenized_for_encoder.items() if k != "input_ids"}
-            bert_input["inputs_embeds"] = raw_embeddings
-            bert_output = self.bert(**bert_input)
-            encoded_text = self.feat_map(bert_output["last_hidden_state"])  # bs, 195, d_model
-
-        elif self.prompt_learner_level == "after_text":
-            # the problem here is that bert process anyway the whole tokens, even with the unused one, so the attention is screwed
-
-            _, orig_tokenized_for_encoder = self.prepare_for_encoder(orig_captions)
-            # remove the ctx to make the output of bert being correct, as the context doesn't exists
-            bert_output = self.bert(**orig_tokenized_for_encoder)  # bs, 195, 768
-            encoded_text = self.feat_map(bert_output["last_hidden_state"])  # bs, 195, d_model
-            encoded_text = self.prompt_learner(encoded_text, orig_tokenized_for_encoder["position_ids"], add_ctx = True) # bs, 195, d_model
-
-            """ bert_output = self.bert(**tokenized_for_encoder)  # bs, 195, 768
-            encoded_text = self.feat_map(bert_output["last_hidden_state"])  # bs, 195, d_model
-            encoded_text = self.prompt_learner(encoded_text, position_ids, add_ctx = True) # bs, 195, d_model """
-        else:
-            raise ValueError(f"Unknown prompt_learner_level: {self.prompt_learner_level}")
-
-
-        # used to pass just a single batch to the bert model
-        """ 
-        #bert_output = self.bert(**tokenized_for_encoder)  # bs, 195, 768
-        bert_output, position_ids, text_self_attention_masks, text_token_mask = self.bert(**single_tokenized_for_encoder)  # bs(1), 195, 768
-        encoded_text = self.feat_map(bert_output["last_hidden_state"])  # bs(1), 195, d_model
-         """
-        # recreate a batch_size version by duplicating along the first dimension
-        """ 
-        encoded_text = encoded_text.expand(batch_size, -1, -1).contiguous() # bs, 195, d_model
-        position_ids = position_ids.expand(batch_size, -1).contiguous() # bs, 195
-        text_self_attention_masks = text_self_attention_masks.expand(batch_size, -1, -1).contiguous() # bs, 195, 195
-        text_token_mask = text_token_mask.expand(batch_size, -1).contiguous() # bs, 195
-         """
-
-        text_token_mask = tokenized.attention_mask.bool()  # bs, 195
-        # text_token_mask: True for nomask, False for mask
-        # text_self_attention_masks: True for nomask, False for mask
-
-        if encoded_text.shape[1] > self.max_text_len:
-            encoded_text = encoded_text[:, : self.max_text_len, :]
-            text_token_mask = text_token_mask[:, : self.max_text_len]
-            position_ids = position_ids[:, : self.max_text_len]
-            text_self_attention_masks = text_self_attention_masks[
-                :, : self.max_text_len, : self.max_text_len
-            ]
-
-        text_dict = {
-            "encoded_text": encoded_text,  # bs, 195, d_model
-            "text_token_mask": text_token_mask,  # bs, 195
-            "position_ids": position_ids,  # bs, 195
-            "text_self_attention_masks": text_self_attention_masks,  # bs, 195,195
-        }
+        _, text_dict = self.text_forward(captions, device=samples.device)
 
         # import ipdb; ipdb.set_trace()
         if isinstance(samples, (list, torch.Tensor)):
@@ -479,7 +401,7 @@ class GroundingDINOCoOp(nn.Module):
             out['interm_outputs_for_matching_pre'] = {'pred_logits': interm_class, 'pred_boxes': init_box_proposal}
 
         ######
-        out['token'] = one_hot_token
+        #out['token'] = tokenized # useless, since outside is reassigned to deal with the loss configurations
 
         unset_image_tensor = kw.get('unset_image_tensor', True)
         if unset_image_tensor:
@@ -497,7 +419,7 @@ class GroundingDINOCoOp(nn.Module):
             for a, b in zip(outputs_class[:-1], outputs_coord[:-1])
         ]
     
-    def add_ctx_tokens_to_captions(self, captions):        
+    def add_ctx_tokens_to_captions(self, captions):
         new_captions = []
         for cap in captions:
             words = [w.strip() for w in cap.split(" .") if w.strip()]
@@ -534,6 +456,10 @@ class GroundingDINOCoOp(nn.Module):
         return new_captions, new_category_list
 
     def prepare_for_encoder(self, captions, device="cuda"):
+        """ 
+        Prepares tokenized inputs and attention masks for the encoder from the given captions.
+        Handles special tokens, context tokens, and truncates to max text length if necessary. 
+        """
         tokenized = self.tokenizer(captions, padding="longest", return_tensors="pt").to(device)
         
         (
@@ -564,14 +490,198 @@ class GroundingDINOCoOp(nn.Module):
 
         return tokenized, tokenized_for_encoder
 
-    @staticmethod
-    def _get_cache_key(samples):
-        # You can use a hash of the tensor, or a user-provided key
-        # For simplicity, let's use the tensor's bytes (works for small batches)
-        return hash(samples.tensors.cpu().numpy().tobytes())
+    def prepare_text_dict(self, tokenized, tokenized_for_encoder, encoded_text):
+        text_token_mask = tokenized.attention_mask.bool()  # bs, 195
+        text_self_attention_masks = tokenized_for_encoder["attention_mask"]
+        position_ids = tokenized_for_encoder["position_ids"]
+        # text_token_mask: True for nomask, False for mask
+        # text_self_attention_masks: True for nomask, False for mask
 
-    def clear_visual_cache(self):
-        self._visual_cache.clear()
+        if encoded_text.shape[1] > self.max_text_len:
+            encoded_text = encoded_text[:, : self.max_text_len, :]
+            text_token_mask = text_token_mask[:, : self.max_text_len]
+            position_ids = position_ids[:, : self.max_text_len]
+            text_self_attention_masks = text_self_attention_masks[
+                :, : self.max_text_len, : self.max_text_len
+            ]
+
+        text_dict = {
+            "encoded_text": encoded_text,  # bs, 195, d_model
+            "text_token_mask": text_token_mask,  # bs, 195
+            "position_ids": position_ids,  # bs, 195
+            "text_self_attention_masks": text_self_attention_masks,  # bs, 195,195
+        }
+
+        return text_dict
+
+    def text_forward_after(self, captions, orig_captions, device="cuda"):
+        """
+        Processes text inputs after the BERT encoder, optionally applying prompt enhancement.
+        This function prepares tokenized inputs, runs them through BERT (optionally with context tokens removed),
+        applies prompt enhancement, and returns both the tokenized inputs and a dictionary of processed text features.
+        Used when prompt learning is applied after the text encoder.
+        """
+        tokenized, tokenized_for_encoder = self.prepare_for_encoder(captions, device=device)
+
+        # if text features previously set
+        if self.text_enc_tuning and self.learnable_parameter_wrapper and self.learnable_parameter_wrapper.is_initialized:
+            text_dict = self.prepare_text_dict(tokenized, tokenized_for_encoder, self.learnable_parameter_wrapper.get_parameters(batch_size=len(captions)))
+            return tokenized, text_dict
+        
+        # use the original caption for the bert layer to not influence forward pass with the context
+        _, orig_tokenized_for_encoder = self.prepare_for_encoder(orig_captions, device)
+        # collapse batch_size
+        if self.is_detection:
+            batch_size = orig_tokenized_for_encoder["input_ids"].shape[0]
+            orig_tokenized_for_encoder = self.collapse_dict_batch_size(orig_tokenized_for_encoder, batch_size)
+
+        bert_output = self.bert(**orig_tokenized_for_encoder)
+        encoded_text = self.feat_map(bert_output["last_hidden_state"])  # bs, 195, d_model
+        encoded_text = self.prompt_enhancing(encoded_text, orig_tokenized_for_encoder["position_ids"], add_ctx = True)
+    
+        # recreate the batch_size if necessary
+        if self.is_detection:
+            encoded_text = encoded_text.expand(batch_size, -1, -1).contiguous() # bs, 195, d_model
+
+        text_dict = self.prepare_text_dict(tokenized, tokenized_for_encoder, encoded_text)
+        
+        # tokenized/one_hot_token, text_dict
+        return tokenized, text_dict
+
+    def text_forward_before(self, captions, device="cuda"):
+        """
+        Processes text inputs before the BERT encoder, applying prompt enhancement at the embedding level.
+        This function prepares tokenized inputs, obtains word embeddings, applies prompt enhancement (e.g., context tokens),
+        and then passes the enhanced embeddings through BERT and a feature mapping layer. Returns both the tokenized inputs
+        and a dictionary of processed text features. Used when prompt learning is applied before the text encoder.
+        """
+        tokenized, tokenized_for_encoder = self.prepare_for_encoder(captions, device=device)
+        
+        if self.text_enc_tuning and self.learnable_parameter_wrapper and self.learnable_parameter_wrapper.is_initialized:
+            raw_embeddings = self.learnable_parameter_wrapper.get_parameters(batch_size=len(captions))
+        else:
+            raw_embeddings = self.bert.embeddings.word_embeddings(tokenized_for_encoder["input_ids"])
+        
+        if self.is_detection:
+            batch_size = tokenized_for_encoder["input_ids"].shape[0]
+            tokenized_for_encoder = self.collapse_dict_batch_size(tokenized_for_encoder, batch_size)
+        
+        raw_embeddings = self.prompt_enhancing(raw_embeddings, tokenized_for_encoder["position_ids"])
+        bert_input = {k: v for k, v in tokenized_for_encoder.items() if k != "input_ids"}
+        bert_input["inputs_embeds"] = raw_embeddings
+        bert_output = self.bert(**bert_input)
+        encoded_text = self.feat_map(bert_output["last_hidden_state"])  # bs, 195, d_model
+        
+        # recreate the batch_size if necessary
+        if self.is_detection:
+            encoded_text = encoded_text.expand(batch_size, -1, -1).contiguous() # bs, 195, d_model
+            tokenized_for_encoder = self.expand_dict_batch_size(tokenized_for_encoder, batch_size)
+
+        text_dict = self.prepare_text_dict(tokenized, tokenized_for_encoder, encoded_text)
+
+        return tokenized, text_dict
+
+    def prompt_enhancing(self, prompts, position_ids, add_ctx = False):
+        # if we're not training embeddings directly, perform context learning as usual
+        if not self.text_enc_tuning and self.prompt_learner:
+            enhanced_prompts = self.prompt_learner(prompts, position_ids, add_ctx = add_ctx)
+
+        # else, save the enhanced_prompts as a parameter to learn
+        elif self.text_enc_tuning:
+            if not self.learnable_parameter_wrapper.is_initialized:
+                self.learnable_parameter_wrapper.init_parameters(prompts)
+            enhanced_prompts = self.learnable_parameter_wrapper()
+        else:
+            raise RuntimeError("Invalid configuration: neither text_enc_tuning nor prompt_learner is set.")
+        return enhanced_prompts
+
+    def text_forward(self, captions, device="cuda"):
+        if self.text_enc_tuning:
+            self.bert.eval() # set to eval to ignore regularization techniques etc.
+        if self.prompt_learner is None: # and other..
+            # TODO: implement normal forward
+            pass
+        
+        orig_captions = captions
+        # TODO: maybe inside each 
+        captions = self.add_ctx_tokens_to_captions(orig_captions)
+
+        if self.prompt_learner_level == "after_text":
+            return self.text_forward_after(captions, orig_captions, device=device)
+        elif self.prompt_learner_level == "before_text":
+            # TODO: to fix: inside the captions, if text_enc_tuning, must be passed without any context => if text_enc_tuning, put the n_ctx = 0 (check if works)
+            return self.text_forward_before(captions, device=device)
+        else:
+            raise ValueError(f"Unknown prompt_learner_level. Choose among {PROMPT_LEARNER_LEVEL_DICT}")
+
+    def collapse_dict_batch_size(self, dict, batch_size):
+        single_batch_dict = {}
+        for k, v in dict.items():
+            if isinstance(v, torch.Tensor) and v.dim() > 1:
+                single_batch_dict[k] = v[:1]
+            else:
+                single_batch_dict[k] = v
+        return single_batch_dict
+
+    def expand_dict_batch_size(self, dict, batch_size):
+        expanded_dict = {}
+        for k, v in dict.items():
+            if isinstance(v, torch.Tensor) and v.dim() > 1 and v.shape[0] == 1:
+                expanded_dict[k] = v.expand(batch_size, *v.shape[1:]).contiguous()
+            else:
+                expanded_dict[k] = v
+        return expanded_dict
+    
+    def get_caption_mode(self, cap_list, captions):
+        label_list = [torch.arange(len(cl)) for cl in cap_list]
+        
+        # just considering the original class textual description
+        if self.prompt_learner and self.cls_loss_without_ctx:
+            captions = self.add_ctx_tokens_to_captions(captions)
+        # cls loss just considering the context tokens
+        elif self.prompt_learner and self.cls_loss_just_ctx:
+            captions, new_cap_list = self.add_ctx_tokens_to_both(captions, cap_list)
+            # TODO: make this a function
+            just_ctx_cap_list = []
+            for orig_b, new_b in zip(cap_list, new_cap_list):
+                just_ctx_cap_list_b = []
+                for orig, new in zip (orig_b, new_b):
+                    # remove the first occurrence of orig in new
+                    if orig and orig in new:
+                        just_ctx = new.replace(orig, '', 1).strip()
+                    else:
+                        just_ctx = new
+                    just_ctx_cap_list_b.append(just_ctx)
+                just_ctx_cap_list.append(just_ctx_cap_list_b)
+            cap_list = new_cap_list
+
+        # wrong cls loss
+        elif (self.prompt_learner and self.cls_loss_wrong) or self.text_enc_tuning:
+            pass
+        # cls loss considering both context and original class textual description (default)
+        elif self.prompt_learner:
+            captions, cap_list = self.add_ctx_tokens_to_both(captions, cap_list)
+        else:
+            raise Exception("Unrecognized configuration for the loss.")
+
+        tokenized = self.tokenizer(captions, padding="longest", return_tensors="pt")
+        return tokenized, label_list, cap_list, captions
+
+    def save(self, output_dir, epoch, optimizer, lr_scheduler, args, suffix=None):
+        if suffix:
+            checkpoint_path = output_dir / f'prompt_checkpoint_{suffix}.pth'
+        else:
+            checkpoint_path = output_dir / f'prompt_checkpoint{epoch:04}.pth'
+        prompt_ckpt = {
+            'prompt_learner': self.prompt_learner.state_dict() if self.prompt_learner else self.learnable_parameter_wrapper.state_dict(),
+            'epoch': epoch,
+            'optimizer': optimizer.state_dict(),
+            'lr_scheduler': lr_scheduler.state_dict(),
+            'args': args,
+        }
+        torch.save(prompt_ckpt, checkpoint_path)
+
+    #TODO: load
 
 @MODULE_BUILD_FUNCS.registe_with_name(module_name="groundingdinocoop")
 def build_groundingdinocoop(args):
@@ -614,7 +724,11 @@ def build_groundingdinocoop(args):
 
         cls_loss_without_ctx = args.cls_loss_without_ctx,
         cls_loss_just_ctx = args.cls_loss_just_ctx,
-        cls_loss_wrong = args.cls_loss_wrong
+        cls_loss_wrong = args.cls_loss_wrong,
+
+        # tune bert output to have a baseline
+        text_enc_tuning = args.text_enc_tuning if hasattr(args, "text_enc_tuning") else None,
+        captions = args.captions
     )
 
     matcher = build_matcher(args)
@@ -656,9 +770,7 @@ def build_groundingdinocoop(args):
     # losses = ['labels', 'boxes', 'cardinality']
     losses = ['labels', 'boxes']
 
-    criterion = SetCriterion(matcher=matcher, weight_dict=weight_dict,
-                             focal_alpha=args.focal_alpha, focal_gamma=args.focal_gamma,losses=losses
-                             )
+    criterion = SetCriterion(matcher=matcher, weight_dict=weight_dict, focal_alpha=args.focal_alpha, focal_gamma=args.focal_gamma, losses=losses)
     criterion.to(args.device)
 
     postprocessors = {'bbox': PostProcess(num_select=args.num_select, text_encoder_type=args.text_encoder_type, nms_iou_threshold=args.nms_iou_threshold, args=args, anno_path=args.anno_path)}
@@ -672,13 +784,18 @@ def build_groundingdinocoop(args):
     captions = [" . ".join(cl) + ' .' for cl in cap_list]
 
     # match postprocessor config with model config
-    postprocessors["bbox"].positive_map = get_positive_map_mode(model, args, cap_list, captions)
+    postprocessors["bbox"].positive_map = get_positive_map_mode(model,cap_list, captions)
 
     return model, criterion, postprocessors
 
 # TODO: add precision
 # TODO: add token position setup
 class PromptLearner(nn.Module):
+    """
+    PromptLearner is a module for learning soft prompt embeddings that can be prepended or appended to textual input
+    for prompt-based learning in vision-language models. It supports both class-agnostic and class-specific context tokens,
+    and allows for various initialization strategies, including from a string, random normal distribution, or unused tokens.
+    """
     # TODO: add configuration managing
     def __init__(
         self,
@@ -714,6 +831,7 @@ class PromptLearner(nn.Module):
         self.ctx_dim = ctx_dim
         # class-specific context
         self.csc = csc
+        self.n_cls = n_cls
 
         if prompt_learner_level not in ["before_text", "after_text"]:
             raise ValueError(f"Unknown prompt_learner_level: {prompt_learner_level}")
@@ -733,6 +851,8 @@ class PromptLearner(nn.Module):
                 ctx_vector = ctx_vector.repeat(1, n_cls)
         
         else:
+            if n_ctx <= 0:
+                raise ValueError("n_ctx must be greater than 0.")
             # random initialization
             if csc and n_cls:
                 print("Initializing class-specific contexts")
@@ -857,7 +977,32 @@ class PromptLearner(nn.Module):
         
         ctx_position_ids = torch.stack(ctx_position_ids, dim=0)
         return ctx_position_ids # return as a tensor??
- 
+
+class LearnableParameterWrapper(nn.Module):
+    def __init__(self, vectors = None):
+        super().__init__()
+        if vectors is not None:
+            self.init_parameters(vectors)
+        else:
+            self.is_initialized = False
+
+    def forward(self):
+        if self.is_initialized:
+            return self.vectors
+        else:
+            raise RuntimeError("LearnableVectorWrapper has not been initialized with a vector.")
+
+    def init_parameters(self, vectors: torch.Tensor, train=True):
+        if vectors.dim() == 3:
+            vectors = vectors[0]
+        self.vectors = nn.Parameter(vectors)
+        if train:
+            self.vectors.requires_grad_(True)
+        self.is_initialized = True
+    
+    def get_parameters(self, batch_size):
+        return self.vectors.expand(batch_size, -1, -1).contiguous()
+
 class SetCriterion(nn.Module):
     def __init__(self, matcher, weight_dict, focal_alpha,focal_gamma, losses):
         """ Create the criterion.
@@ -1254,42 +1399,7 @@ def create_positive_map(tokenized, tokens_positive, cat_list, caption):
         positive_map[j,beg_pos: end_pos + 1].fill_(1)
     return positive_map 
 
-def get_positive_map_mode(model, args, cap_list, captions):
-    tokenized,label_list, cap_list, captions = get_caption_mode(model, args, cap_list, captions)
+def get_positive_map_mode(model, cap_list, captions):
+    tokenized, label_list, cap_list, captions = model.get_caption_mode(cap_list, captions)
     # take just the first batch
     return create_positive_map(tokenized[0], label_list[0], cap_list[0], captions[0])
-
-def get_caption_mode(model, args, cap_list, captions):
-    label_list = [torch.arange(len(cl)) for cl in cap_list]
-    
-    # just considering the original class textual description
-    if model.prompt_learner and args.cls_loss_without_ctx:
-        captions = model.add_ctx_tokens_to_captions(captions)
-    # cls loss just considering the context tokens
-    elif model.prompt_learner and args.cls_loss_just_ctx:
-        captions, new_cap_list = model.add_ctx_tokens_to_both(captions, cap_list)
-        # TODO: make this a function
-        just_ctx_cap_list = []
-        for orig_b, new_b in zip(cap_list, new_cap_list):
-            just_ctx_cap_list_b = []
-            for orig, new in zip (orig_b, new_b):
-                # remove the first occurrence of orig in new
-                if orig and orig in new:
-                    just_ctx = new.replace(orig, '', 1).strip()
-                else:
-                    just_ctx = new
-                just_ctx_cap_list_b.append(just_ctx)
-            just_ctx_cap_list.append(just_ctx_cap_list_b)
-        cap_list = new_cap_list
-
-    # wrong cls loss
-    elif model.prompt_learner and args.cls_loss_wrong:
-        pass
-    # cls loss considering both context and original class textual description (default)
-    elif model.prompt_learner:
-        captions, cap_list = model.add_ctx_tokens_to_both(captions, cap_list)
-    else:
-        raise Exception("Unrecognized configuration for the loss.")
-
-    tokenized = model.tokenizer(captions, padding="longest", return_tensors="pt")
-    return tokenized, label_list, cap_list, captions

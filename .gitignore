@@ -196,9 +196,9 @@ cython_debug/
 # CUSTOM
 
 benchmark
-datasets
+/datasets
 roboflow_datasets_info.json
 old
-.vscode/
+.vscode
 wandb
 nohup.out

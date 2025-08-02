@@ -172,7 +172,7 @@ dn_scalar = 100
 #lr = 0.02                                  
 #lr = 0.01
 #lr = 0.005
-lr = 0.002     # coop lr
+lr = 0.002     # coop lr (BEST)
 #lr = 0.0001    # base learning rate
 
 shots = 4
@@ -208,3 +208,5 @@ model_desc = (
 
 unfreeze_keywords = ["prompt_learner", "ctx"]
 warmup_epochs = 10
+
+eval_log_step = 1

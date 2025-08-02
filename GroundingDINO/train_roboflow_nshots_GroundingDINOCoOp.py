@@ -12,7 +12,7 @@ from pathlib import Path
 import sys
 from typing import Iterable
 from xxlimited import new
-from groundingdino.models.GroundingDINO.groundingdino_coop import get_caption_mode
+#from groundingdino.models.GroundingDINO.groundingdino_coop import get_caption_mode
 import numpy as np
 import torch
 from torch.optim.lr_scheduler import SequentialLR
@@ -134,41 +134,8 @@ def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
         targets = [{k: v.to(device) for k, v in t.items() if torch.is_tensor(v)} for t in targets]
         with torch.cuda.amp.autocast(enabled=args.amp):
             outputs = model(samples, captions=captions[:samples.tensors.shape[0]]) # reshape to manage drop_last=False
-            tokenized, _, new_cap_list, new_captions = get_caption_mode(model, args, cap_list, captions)
-            
+            tokenized, _, new_cap_list, new_captions = model.get_caption_mode(cap_list, captions)
             outputs['token'] = tokenized
-            """ # cls loss just considering the original class textual description
-            if model.prompt_learner and args.cls_loss_without_ctx:
-                new_captions = model.add_ctx_tokens_to_captions(captions[:samples.tensors.shape[0]])
-                loss_dict = criterion(outputs, targets, cap_list[:samples.tensors.shape[0]], new_captions)
-
-            # cls loss just considering the context tokens
-            elif model.prompt_learner and args.cls_loss_just_ctx:
-                new_captions, new_cap_list = model.add_ctx_tokens_to_both(captions[:samples.tensors.shape[0]], cap_list[:samples.tensors.shape[0]])
-                # TODO: make this a function
-                just_ctx_cap_list = []
-                for orig_b, new_b in zip(cap_list[:samples.tensors.shape[0]], new_cap_list):
-                    just_ctx_cap_list_b = []
-                    for orig, new in zip (orig_b, new_b):
-                        # remove the first occurrence of orig in new
-                        if orig and orig in new:
-                            just_ctx = new.replace(orig, '', 1).strip()
-                        else:
-                            just_ctx = new
-                        just_ctx_cap_list_b.append(just_ctx)
-                    just_ctx_cap_list.append(just_ctx_cap_list_b)
-                loss_dict = criterion(outputs, targets, just_ctx_cap_list, new_captions)
-
-            # wrong cls loss
-            elif model.prompt_learner and args.cls_loss_wrong:
-                loss_dict = criterion(outputs, targets, cap_list[:samples.tensors.shape[0]], captions[:samples.tensors.shape[0]])
-
-            # cls loss considering both context and original class textual description (default)
-            elif model.prompt_learner:
-                new_captions, new_cap_list = model.add_ctx_tokens_to_both(captions[:samples.tensors.shape[0]], cap_list[:samples.tensors.shape[0]])
-                loss_dict = criterion(outputs, targets, new_cap_list, new_captions)
-            else:
-                raise Exception("Unrecognized configuration for the loss.") """
 
             loss_dict = criterion(outputs, targets, new_cap_list[:samples.tensors.shape[0]], new_captions[:samples.tensors.shape[0]])
         
@@ -205,6 +172,7 @@ def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
                 torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm)
             optimizer.step()
 
+
         if args.onecyclelr:
             lr_scheduler.step()
 
@@ -234,7 +202,7 @@ def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
         resstat.update({f'weight_{k}': v for k,v in criterion.weight_dict.items()})
     return resstat
 
-def train(args, cfg=None):
+def train(args, dataset, cfg=None, experiment_name=None):
     #utils.setup_distributed(args) # XXX: dist
     # load cfg file and update the args
     if cfg is None:
@@ -286,14 +254,46 @@ def train(args, cfg=None):
 
     logger.info("args: " + str(args) + '\n')
 
+    # Initialize wandb for this dataset
+    if args.wandb_log and experiment_name is not None:
+        run_name = f'{experiment_name}-{get_dataset_key(dataset)}'
+        wandb.init(
+            project="groundingdinocoop",
+            name=run_name,
+            group=experiment_name,  # Group all datasets under the same experiment
+            config={**vars(args), **cfg._cfg_dict.to_dict()}
+        )
+
     device = torch.device(args.device)
 
+    # moved from below since we need n_cls now
+    datasetinfo_train = {
+        "root": os.path.join(args.dataset_path, "train"), 
+        "anno": os.path.join(args.dataset_path, "train", f"_annotations.coco.{cfg.shots}shots.json")
+    }
+    
+    image_set = "train" # use train_reg instead of train to disable augmentation (fix resize + normalization)
+    logger.info(f"image_set used (it influences the augmentation): {image_set}")
+    dataset_train = build(image_set=image_set, args=args, datasetinfo=datasetinfo_train)
+    #dataset_train = build(image_set=image_set, args=args, datasetinfo=datasetinfo_train)
+    args.n_cls = len(dataset_train.coco.dataset["categories"])-1 #ignore one category
+
+    # used in train_one_epoch
+    coco = COCO(datasetinfo_train["anno"])
+    coco.dataset["categories"].pop(0) # remove first category (not meaningful)
+    category_dict = coco.loadCats(coco.getCatIds())
+    cap_list = [item['name'] for item in category_dict]
+    captions = [" . ".join(cap_list) + ' .'] * args.batch_size
+    cap_list = [cap_list] * args.batch_size
+
     logger.debug("build model ... ...")
+    args.captions = captions # used to initialize the learnable_parameter_wrapper
     model, criterion, postprocessors = build_model_main(args)
     wo_class_error = False
     model.to(device)
     logger.debug("build model, done.")
-
+    
+    #model.learnable_parameter_wrapper.init_parameters(torch.empty((*model.tokenizer(captions, padding="longest", return_tensors="pt")["input_ids"].shape, model.ctx_dim)).to("cuda"))
 
     model_without_ddp = model
     #if args.distributed: # XXX: dist
@@ -308,13 +308,13 @@ def train(args, cfg=None):
     param_dicts = get_param_dict(args, model_without_ddp)
 
     # unfreeze some layers
+    keyword = ['prompt_learner.ctx', 'learnable_parameter_wrapper.vectors'] # cfg.unfreeze_keywords
     for name, param in model.named_parameters():
         # TODO: for now hardcoded
-        for keyword in ['prompt_learner', 'ctx']: # cfg.unfreeze_keywords
-            if keyword in name:
-                param.requires_grad_(True)
-            else:
-                param.requires_grad_(False)
+        if name in keyword:
+            param.requires_grad_(True)
+        else:
+            param.requires_grad_(False)
 
     logger.info("params after freezing:\n"+json.dumps({n: p.numel() for n, p in model.named_parameters() if p.requires_grad}, indent=2))
     
@@ -331,7 +331,8 @@ def train(args, cfg=None):
     logger.info(f"selected nshots image ids saved at {selected_imgs_cls_cnt_path}")
 
     # build train and validation dataset
-    datasetinfo_train = {
+    # moved up
+    """ datasetinfo_train = {
         "root": os.path.join(args.dataset_path, "train"), 
         "anno": os.path.join(args.dataset_path, "train", f"_annotations.coco.{cfg.shots}shots.json")
     }
@@ -340,6 +341,7 @@ def train(args, cfg=None):
     logger.info(f"image_set used (it influences the augmentation): {image_set}")
     dataset_train = build(image_set=image_set, args=args, datasetinfo=datasetinfo_train)
     #dataset_train = build(image_set=image_set, args=args, datasetinfo=datasetinfo_train)
+    args.n_cls = len(dataset_train.coco.dataset["categories"])-1 #ignore one category """
 
     datasetinfo_valid = {
         "root": os.path.join(args.dataset_path, "valid"), 
@@ -390,7 +392,6 @@ def train(args, cfg=None):
         checkpoint = torch.load(args.frozen_weights, map_location='cpu')
         model_without_ddp.load_state_dict(clean_state_dict(checkpoint['model']), strict=False)
 
-    # resume prompt learner
     output_dir = Path(args.output_dir)
     if args.resume and os.path.exists(args.resume_path):
         if args.resume_path.startswith('https'):
@@ -430,15 +431,6 @@ def train(args, cfg=None):
 
         return
     
-    # used in train_one_epoch
-    coco = COCO(datasetinfo_train["anno"])
-    coco.dataset["categories"].pop(0) # remove first category (not meaningful)
-    category_dict = coco.loadCats(coco.getCatIds())
-    cap_list = [item['name'] for item in category_dict]
-
-    captions = [" . ".join(cap_list) + ' .'] * args.batch_size
-    cap_list = [cap_list] * args.batch_size
-    
     logger.info("Start training")
     start_time = time.time()
     best_map_holder = BestMetricHolder(use_ema=False)
@@ -454,86 +446,68 @@ def train(args, cfg=None):
             args.clip_max_norm, wo_class_error=wo_class_error, lr_scheduler=lr_scheduler, args=args, logger=(logger if args.save_log else None),
             captions=captions, cap_list=cap_list)
         
-        if args.output_dir:
-            checkpoint_paths = [output_dir / 'prompt_checkpoint.pth']
-            # extra checkpoint before LR drop and every 100 epochs
-            if (epoch + 1) % args.lr_drop == 0 or (epoch + 1) % args.save_checkpoint_interval == 0:
-                checkpoint_paths.append(output_dir / f'prompt_checkpoint{epoch:04}.pth')
-            for checkpoint_path in checkpoint_paths:
-                prompt_ckpt = {
-                    'prompt_learner': model_without_ddp.prompt_learner.state_dict(),
-                    'epoch': epoch,
-                    'optimizer': optimizer.state_dict(),
-                    'lr_scheduler': lr_scheduler.state_dict(),
-                    'args': args,
+        # eval and checkpoint saving
+        if epoch % cfg.eval_log_step == 0:
+            if args.output_dir:
+                model.save(output_dir, epoch, optimizer, lr_scheduler, args)
+
+            test_stats, coco_evaluator = evaluate(
+                model, criterion, postprocessors, data_loader_val, base_ds, device, args.output_dir,
+                wo_class_error=wo_class_error, args=args, logger=(logger if args.save_log else None), epoch=epoch
+            )
+            map_regular = test_stats['coco_eval_bbox'][0] # AP?
+            _isbest = best_map_holder.update(map_regular, epoch, is_ema=False)
+            if _isbest:
+                model.save(output_dir, epoch, optimizer, lr_scheduler, args, suffix="best")
+            log_stats = {
+                **{f'train_{k}': v for k, v in train_stats.items()},
+                **{f'test_{k}': v for k, v in test_stats.items()},
+            }
+
+            if args.wandb_log:
+                test_stats_names = ["AP", "AP50", "AP75", "APs", "APm", "APl"]
+                test_stats_values = test_stats['coco_eval_bbox'][:6] # just AP
+                train_stats_wandb = {
+                                    (
+                                        f'interm_loss/{k}' if k.split("_")[-1] == "interm"
+                                        else f'unscaled_loss/{k}' if k.split("_")[-1] == "unscaled"
+                                        else f'aux_loss/{k}' if k.split("_")[-1].isdigit()
+                                        else f'loss/{k}'
+                                    ): v
+                                        for k, v in train_stats.items()
+                                    }
+                log_wdb = {
+                    **{k:v for k,v in train_stats_wandb.items()},
+                    **{f'test/{k}': v for k, v in zip(test_stats_names, test_stats_values)}
                 }
-                torch.save(prompt_ckpt, checkpoint_path)
-                
+                wandb.log(log_wdb, step=epoch)
+
+            try:
+                log_stats.update({'now_time': str(datetime.datetime.now())})
+            except:
+                pass
+            
+            epoch_time = time.time() - epoch_start_time
+            epoch_time_str = str(datetime.timedelta(seconds=int(epoch_time)))
+            log_stats['epoch_time'] = epoch_time_str
+
+            if args.output_dir and utils.is_main_process():
+                with (output_dir / "log.txt").open("a") as f:
+                    f.write(json.dumps(log_stats) + "\n")
+
+                # for evaluation logs
+                if coco_evaluator is not None:
+                    (output_dir / 'eval').mkdir(exist_ok=True)
+                    if "bbox" in coco_evaluator.coco_eval:
+                        filenames = ['latest.pth']
+                        if epoch % 50 == 0:
+                            filenames.append(f'{epoch:03}.pth')
+                        for name in filenames:
+                            torch.save(coco_evaluator.coco_eval["bbox"].eval,
+                                    output_dir / "eval" / name)
+        
         if not args.onecyclelr:
             lr_scheduler.step()
-
-        # eval
-        test_stats, coco_evaluator = evaluate(
-            model, criterion, postprocessors, data_loader_val, base_ds, device, args.output_dir,
-            wo_class_error=wo_class_error, args=args, logger=(logger if args.save_log else None), epoch=epoch
-        )
-        map_regular = test_stats['coco_eval_bbox'][0] # AP?
-        _isbest = best_map_holder.update(map_regular, epoch, is_ema=False)
-        if _isbest:
-            checkpoint_path = output_dir / 'prompt_checkpoint_best.pth'
-            prompt_ckpt = {
-                'prompt_learner': model_without_ddp.prompt_learner.state_dict(),
-                'epoch': epoch,
-                'optimizer': optimizer.state_dict(),
-                'args': args,
-            }
-            torch.save(prompt_ckpt, checkpoint_path)
-        log_stats = {
-            **{f'train_{k}': v for k, v in train_stats.items()},
-            **{f'test_{k}': v for k, v in test_stats.items()},
-        }
-
-        if args.wandb_log:
-            test_stats_names = ["AP", "AP50", "AP75", "APs", "APm", "APl"]
-            test_stats_values = test_stats['coco_eval_bbox'][:6] # just AP
-            train_stats_wandb = {
-                                (
-                                    f'interm_loss/{k}' if k.split("_")[-1] == "interm"
-                                    else f'unscaled_loss/{k}' if k.split("_")[-1] == "unscaled"
-                                    else f'aux_loss/{k}' if k.split("_")[-1].isdigit()
-                                    else f'loss/{k}'
-                                ): v
-                                    for k, v in train_stats.items()
-                                }
-            log_wdb = {
-                **{k:v for k,v in train_stats_wandb.items()},
-                **{f'test/{k}': v for k, v in zip(test_stats_names, test_stats_values)}
-            }
-            wandb.log(log_wdb, step=epoch)
-
-        try:
-            log_stats.update({'now_time': str(datetime.datetime.now())})
-        except:
-            pass
-        
-        epoch_time = time.time() - epoch_start_time
-        epoch_time_str = str(datetime.timedelta(seconds=int(epoch_time)))
-        log_stats['epoch_time'] = epoch_time_str
-
-        if args.output_dir and utils.is_main_process():
-            with (output_dir / "log.txt").open("a") as f:
-                f.write(json.dumps(log_stats) + "\n")
-
-            # for evaluation logs
-            if coco_evaluator is not None:
-                (output_dir / 'eval').mkdir(exist_ok=True)
-                if "bbox" in coco_evaluator.coco_eval:
-                    filenames = ['latest.pth']
-                    if epoch % 50 == 0:
-                        filenames.append(f'{epoch:03}.pth')
-                    for name in filenames:
-                        torch.save(coco_evaluator.coco_eval["bbox"].eval,
-                                   output_dir / "eval" / name)
     total_time = time.time() - start_time
     total_time_str = str(datetime.timedelta(seconds=int(total_time)))
     print('Training time {}'.format(total_time_str))
@@ -545,6 +519,10 @@ def train(args, cfg=None):
         for filename in copyfilelist:
             print("Removing: {}".format(filename))
             remove(filename)
+    
+    # Finish wandb run for this dataset
+    if args.wandb_log:
+        wandb.finish()
 
 def create_nshots_coco_anns(annotation_folder, nshots, overwrite=False):
     orig_ann_path = os.path.join(annotation_folder, "_annotations.coco.json")
@@ -648,16 +626,42 @@ if __name__ == '__main__':
             torch.backends.cudnn.deterministic = True
             torch.backends.cudnn.benchmark = False
         
+
+        # get the max suffix for each dataset (used to match the run_number in each dataset)
+        glob_suffix = 0
+        for dataset in datasets:
+            dataset_output_dir = os.path.join(args.outputs_path, get_dataset_key(dataset))
+            prefix = f"{cfg.model_desc}-seed_{args.seed}-"
+            max_suffix = -1
+            if os.path.exists(dataset_output_dir):
+                for name in os.listdir(dataset_output_dir):
+                    if name.startswith(prefix):
+                        try:
+                            suffix = int(name.split("-")[-1])
+                            if suffix > max_suffix:
+                                max_suffix = suffix
+                        except ValueError:
+                            continue
+            if max_suffix + 1 > glob_suffix:
+                glob_suffix = max_suffix + 1
+        
+        experiment_name = f'{cfg.model_desc}-seed_{args.seed}-{glob_suffix}'
+        print(f"Run name: {experiment_name}")
+
+        # Remove the single wandb.init() call here
+        # if args.wandb_log:
+        #     wandb.init(
+        #         project="groundingdinocoop",
+        #         name=experiment_name,
+        #         config={**vars(args), **cfg._cfg_dict.to_dict()} 
+        #     )
+
         for dataset in datasets:
             # create a unique output_dir for this run
-            base_output_dir = os.path.join(args.outputs_path, get_dataset_key(dataset), f"{cfg.model_desc}-seed_{args.seed}")
-            output_dir = f"{base_output_dir}-0"
-            suffix = 0
-            while os.path.exists(output_dir):
-                suffix += 1
-                output_dir = f"{base_output_dir}-{suffix}"
-            Path(output_dir).mkdir(parents=True, exist_ok=True)
-            args.output_dir = output_dir
+            args.output_dir = os.path.join(args.outputs_path, get_dataset_key(dataset), experiment_name)
+            if os.path.exists(args.output_dir):
+                raise FileExistsError(f"Output directory {args.output_dir} already exists. Please remove it or choose a different run name.")
+            os.makedirs(args.output_dir)
 
             args.dataset_path = os.path.join(args.datasets_path, get_dataset_key(dataset))
             args.anno_path = os.path.join(args.datasets_path, get_dataset_key(dataset), "train", "_annotations.coco.json")
@@ -672,23 +676,20 @@ if __name__ == '__main__':
             import cProfile
             import pstats
 
-            if args.wandb_log:
-                wandb.init(
-                    project="groundingdinocoop",
-                    name=args.output_dir,
-                    config={**vars(args), **cfg._cfg_dict.to_dict()}
-                )
+            
 
             with cProfile.Profile() as pr:
-                train(args, cfg)
+                train(args, dataset, cfg, experiment_name)
             stats = pstats.Stats(pr)
             stats.sort_stats(pstats.SortKey.CUMULATIVE).print_stats(50)
 
-            if args.wandb_log:
-                wandb.finish()
             """ 
             stats.dump_stats(os.path.join(output_dir, "profile_stats.prof")) 
             """
+        
+        # Remove the single wandb.finish() call here
+        # if args.wandb_log:
+        #     wandb.finish()
 
 """
 python train_roboflow_nshots_GroundingDINOCoOp.py \
@@ -696,5 +697,6 @@ python train_roboflow_nshots_GroundingDINOCoOp.py \
 --experiments 1 \
 --make_runs_comparable \
 --save_results \
---save_log
+--save_log \
+--datasets_json ../roboflow_datasets_info_first_only.json
 """

@@ -172,18 +172,6 @@ def evaluation_loop(args, datasets_base_folder, dataset_folder_name, output_base
     # config
     cfg = SLConfig.fromfile(args.config_file)
 
-    # build model
-    if args.prompt_checkpoint_name:
-        cfg.anno_path = os.path.join(datasets_base_folder, dataset_folder_name, split, "_annotations.coco.json")
-        prompt_learner_checkpoint_path = os.path.join(output_base_folder, dataset_folder_name, args.experiment_name, args.prompt_checkpoint_name)
-        model, criterion, postprocessor = load_model_prompt(cfg, args.config_file, args.checkpoint_path, prompt_learner_checkpoint_path)
-    else:
-        model = load_model(args.config_file, args.checkpoint_path)
-    model = model.to(args.device)
-    model = model.eval()
-    for param in model.parameters():
-        param.requires_grad = False
-
     # build dataloader
     # NOTE: T.RandomResize just resize everything to the same size, since the list have one dimension
     transform = T.Compose(
@@ -201,6 +189,19 @@ def evaluation_loop(args, datasets_base_folder, dataset_folder_name, output_base
     dataset.coco.dataset["categories"].pop(0)
     data_loader = DataLoader(
         dataset, batch_size=1, shuffle=False, num_workers=args.num_workers, collate_fn=collate_fn)
+    cfg.n_cls = len(dataset.coco.dataset["categories"])
+
+    # build model
+    if args.prompt_checkpoint_name:
+        cfg.anno_path = os.path.join(datasets_base_folder, dataset_folder_name, split, "_annotations.coco.json")
+        prompt_learner_checkpoint_path = os.path.join(output_base_folder, dataset_folder_name, args.experiment_name, args.prompt_checkpoint_name)
+        model, criterion, postprocessor = load_model_prompt(cfg, args.config_file, args.checkpoint_path, prompt_learner_checkpoint_path)
+    else:
+        model = load_model(args.config_file, args.checkpoint_path)
+    model = model.to(args.device)
+    model = model.eval()
+    for param in model.parameters():
+        param.requires_grad = False
 
     # build post processor
     tokenlizer = get_tokenlizer.get_tokenlizer(cfg.text_encoder_type)
@@ -354,13 +355,14 @@ python val_roboflow_GroundingDINO.py \
     -c groundingdino/config/GroungingDINO_SwinB_cfg_coop_after_text.py \
     -p weights/groundingdino_swinb_cogcoor.pth \
     -e groundingdinocoop-swin_B_384_22k-bert-base-uncased-lr_002-shots_4-uctx_8-after_text-seed_42-0 \
-    --prompt_checkpoint_name prompt_checkpoint_best.pth
+    --prompt_checkpoint_name prompt_checkpoint_best.pth \
+    --datasets_json ../roboflow_datasets_info_first_only.json
 """
 
 # RUN GROUNDINGDINO EVALUATION
 """
 python val_roboflow_GroundingDINO.py \
-    -c groundingdino/config/GroungingDINO_SwinB_cfg.py 
-    -p weights/groundingdino_swinb_cogcoor.pth
+    -c groundingdino/config/GroungingDINO_SwinB_cfg.py \
+    -p weights/groundingdino_swinb_cogcoor.pth \
     -e groundingdino-swin_B_384_22k-bert-base-uncased
 """

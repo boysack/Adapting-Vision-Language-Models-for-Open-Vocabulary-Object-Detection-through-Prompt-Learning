@@ -95,11 +95,6 @@ data_aug_scale_overlap = None
 #fusion_droppath = 0.1
 #sub_sentence_present = True
 max_labels = 50                               # pos + neg
-#lr = 0.0001                                   # base learning rate
-
-lr = 0.02                                      # coop promt learning lr (use base lr if unstable)
-#lr = 0.01
-#lr = 0.005
 
 #backbone_freeze_keywords = None               # only for gdino backbone
 #freezing everything except the prompt learner inside the training script
@@ -175,6 +170,12 @@ use_detached_boxes_dec_out = False
 use_coco_eval = True
 dn_scalar = 100
 
+#lr = 0.02
+#lr = 0.01
+#lr = 0.005
+lr = 0.002     # coop lr (BEST)
+#lr = 0.0001    # base learning rate
+
 shots = 4
 
 #n_ctx = 16
@@ -208,3 +209,5 @@ model_desc = (
 
 unfreeze_keywords = ["prompt_learner", "ctx"]
 warmup_epochs = 1
+
+eval_log_step = 5

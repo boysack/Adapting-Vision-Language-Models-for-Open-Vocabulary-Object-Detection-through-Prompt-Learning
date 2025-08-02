@@ -1,0 +1,11 @@
+{
+    "datasets": [
+        {
+            "workspace": "rf20-vl-fsod",
+            "project": "x-ray-id-zfisb-fsod-dyjv",
+            "version": "1",
+            "format": "coco"
+        }
+    ],
+    "key": "Jv10rfoPZyBZobuoxuJJ"
+}
