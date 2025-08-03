@@ -188,10 +188,7 @@ class GroundingDINOCoOp(nn.Module):
             else:
                 raise ValueError(f"Unknown prompt_learner_level. Choose among {PROMPT_LEARNER_LEVEL_DICT}")
         else:
-            if ctx_init is not None:
-                ctx_init += " [unused0] ."
-                _, ctx_init = self.prepare_for_encoder([ctx_init])
-            self.prompt_learner = PromptLearner(n_ctx, ctx_dim, prompt_learner_level, ctx_init, self.tokenizer, self.bert.embeddings, nn.Sequential(self.bert, self.feat_map), csc=csc, n_cls=n_cls, initialize_from_unused=initialize_from_unused)
+            self.prompt_learner = PromptLearner(n_ctx, ctx_dim, prompt_learner_level, ctx_init, self.add_ctx_tokens_to_captions(captions, ctx_init), self.prepare_for_encoder, self.tokenizer, self.bert.embeddings, nn.Sequential(self.bert, self.feat_map), csc=csc, n_cls=n_cls, initialize_from_unused=initialize_from_unused)
             self.n_ctx = self.prompt_learner.n_ctx
 
 
@@ -422,14 +419,22 @@ class GroundingDINOCoOp(nn.Module):
             for a, b in zip(outputs_class[:-1], outputs_coord[:-1])
         ]
     
-    def add_ctx_tokens_to_captions(self, captions):
+    def add_ctx_tokens_to_captions(self, captions, ctx_init=None):
         new_captions = []
         for cap in captions:
             words = [w.strip() for w in cap.split(" .") if w.strip()]
-            new_words = [
-                (" ".join([f"[unused{i}]" for i in range(self.n_ctx*i, self.n_ctx*(i+1))]) if self.csc else " ".join([f"[unused{i}]" for i in range(self.n_ctx)])) + " " + w + " ."
-                for i, w in enumerate(words)
-            ]
+            if ctx_init is None:
+                new_words = [
+                    (" ".join([f"[unused{i}]" for i in range(self.n_ctx*i, self.n_ctx*(i+1))]) if self.csc else " ".join([f"[unused{i}]" for i in range(self.n_ctx)])) + " " + w + " ."
+                    for i, w in enumerate(words)
+                ]
+            else:
+                ctx_init_l = ctx_init.strip().split(" ")
+                n_ctx = len(ctx_init_l)
+                new_words = [
+                    (" ".join([f"{ctx_init_l[i]}" for i in range(n_ctx)])) + " " + w + " ."
+                    for i, w in enumerate(words)
+                ]
             new_caption = (" ".join(new_words))
             new_captions.append(new_caption)
         return new_captions
@@ -808,6 +813,12 @@ class PromptLearner(nn.Module):
 
         # initialization from a string
         ctx_init="",
+        
+        #### to test initialization
+        captions=None,
+        prep_for_enc_f=None,
+        ####
+
         tokenizer=None,
         embedding_layer=None,
         text_enc=None,
@@ -824,7 +835,10 @@ class PromptLearner(nn.Module):
         des_norm = None,
 
         # initialization from unused tokens
-        initialize_from_unused=True
+        initialize_from_unused=True,
+
+        # manual intialization
+        vectors = None
     ):
         super().__init__()
         # number of context words to use
@@ -843,7 +857,9 @@ class PromptLearner(nn.Module):
         # use given words to initialize context vectors
         if ctx_init:
             print(f"Initializing context from \'{ctx_init}\'")
-    
+            _, ctx_init_fe = prep_for_enc_f([ctx_init+" ."])
+            n_ctx = ctx_init_fe["input_ids"].shape[1]-3
+            _, cap_fe = prep_for_enc_f([captions[0]])
             if prompt_learner_level == "before_text" and embedding_layer:
                 ctx_vectors = embedding_layer(
                                         ctx_init["input_ids"][:, 1:-3], # remove [CLS] and [SEP] tokens and the final dot (TODO: as below)
@@ -852,14 +868,24 @@ class PromptLearner(nn.Module):
                                     ).squeeze(0)
             elif prompt_learner_level == "after_text" and text_enc:
                 text_enc.to("cuda") # TODO: do not hardcode
-                ctx_vectors = text_enc[0](**ctx_init)
-                ctx_vectors = text_enc[1](ctx_vectors["last_hidden_state"])[:,1:-3].squeeze(0) # remove [CLS] and [SEP] tokens and the final unused (placeholder) token and dot (TODO: the dot has been used to make generate_masks_with_special_tokens_and_transfer_map happy, so find a way to not use it)
+                """ ctx_vectors = text_enc[0](**ctx_init) 
+                ctx_vectors = text_enc[1](ctx_vectors["last_hidden_state"])[:,1:-3].squeeze(0) """ # remove [CLS] and [SEP] tokens and the final unused (placeholder) token and dot (TODO: the dot has been used to make generate_masks_with_special_tokens_and_transfer_map happy, so find a way to not use it)
+                ctx_vectors = text_enc[0](**cap_fe)
+                ctx_vectors = text_enc[1](ctx_vectors["last_hidden_state"])[:,1:-1].squeeze(0)
+
+                ctx_vectors = torch.cat([ctx_vectors[id:id+n_ctx].unsqueeze(0) for id, pid in enumerate(cap_fe["position_ids"][:,1:-1].squeeze(0)) if pid==0], dim=0).mean(dim=0)
             else:
                 raise ValueError("If ctx_init is provided, you have to pass embedding_layer if before_text, or text_enc if after_text.")
 
             n_ctx = ctx_vectors.shape[0]
             if csc and n_cls:
                     ctx_vector = ctx_vector.repeat(0, n_cls)
+        
+        # manual init
+        elif vectors:
+            ctx_vectors = vectors
+            n_ctx = vectors.shape[0]
+
         else:
             if n_ctx <= 0:
                 raise ValueError("n_ctx must be greater than 0.")
