@@ -35,7 +35,7 @@ from groundingdino.util.misc import (
     is_dist_avail_and_initialized,
     nested_tensor_from_tensor_list,
 )
-from groundingdino.util.utils import get_phrases_from_posmap
+from groundingdino.util.utils import clean_state_dict, get_phrases_from_posmap
 from groundingdino.util.visualizer import COCOVisualizer
 from groundingdino.util.vl_utils import create_positive_map_from_span
 from pycocotools.coco import COCO
@@ -667,7 +667,7 @@ class GroundingDINOCoOp(nn.Module):
         tokenized = self.tokenizer(captions, padding="longest", return_tensors="pt")
         return tokenized, label_list, cap_list, captions
 
-    def save(self, output_dir, epoch, optimizer, lr_scheduler, args, suffix=None):
+    def save(self, output_dir, epoch, optimizer, lr_scheduler, args, name="prompt_learner", suffix=None):
         if suffix:
             checkpoint_path = output_dir / f'prompt_checkpoint_{suffix}.pth'
         else:
@@ -681,7 +681,29 @@ class GroundingDINOCoOp(nn.Module):
         }
         torch.save(prompt_ckpt, checkpoint_path)
 
-    #TODO: load
+    def load(self, checkpoint_path, name="model", load_module=False):
+        # load a submodule of the model
+        if load_module:
+            module = getattr(self, name) # raise Exception if not insider
+            module.load_state_dict(clean_state_dict(checkpoint[name]), strict=False)
+        
+        # load a pretrained model
+        else:
+            checkpoint = torch.load(checkpoint_path, map_location='cpu')
+            self.load_state_dict(clean_state_dict(checkpoint[model_name]), strict=False)
+        
+    def load_resume(self, checkpoint_path, model_name="model", to_resume=["optimizer", "lr_scheduler", "epoch"], load_module=False):
+        if load_module:
+            if self.text_enc_tuning:
+                self.learnable_parameter_wrapper.load_state_dict(clean_state_dict(checkpoint[model_name]), strict=False)
+            elif self.prompt_learner:
+                self.prompt_learner.load_state_dict(clean_state_dict(checkpoint[model_name]), strict=False)
+            else:
+                raise Exception("No module to load.")
+        # load a pretrained model
+        else:
+            checkpoint = torch.load(checkpoint_path, map_location='cpu')
+            self.load_state_dict(clean_state_dict(checkpoint[model_name]), strict=False)
 
 @MODULE_BUILD_FUNCS.registe_with_name(module_name="groundingdinocoop")
 def build_groundingdinocoop(args):

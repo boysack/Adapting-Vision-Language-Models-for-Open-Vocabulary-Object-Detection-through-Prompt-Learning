@@ -317,7 +317,7 @@ def train(args, dataset, cfg=None, experiment_name=None):
             param.requires_grad_(False)
 
     logger.info("params after freezing:\n"+json.dumps({n: p.numel() for n, p in model.named_parameters() if p.requires_grad}, indent=2))
-    
+
     optimizer = torch.optim.AdamW(param_dicts, lr=args.lr, weight_decay=args.weight_decay)
 
     logger.debug("build dataset ... ...")
