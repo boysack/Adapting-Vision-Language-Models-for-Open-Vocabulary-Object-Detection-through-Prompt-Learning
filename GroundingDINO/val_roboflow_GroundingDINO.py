@@ -278,7 +278,7 @@ def evaluation_loop(args, datasets_base_folder, dataset_folder_name, output_base
 def main(args):
     cfg = SLConfig.fromfile(args.config_file)
 
-    with open(args.datasets, "r") as f:
+    with open(args.datasets_json, "r") as f:
         d = json.load(f)
         datasets = d["datasets"]
         key = d["key"]
@@ -339,7 +339,7 @@ if __name__ == "__main__":
                         help="number of workers for dataloader")
 
     parser.add_argument('--datasets_json', type=str, default="../roboflow_datasets_info.json", 
-                        help="json describing the datasets characteristics", dest="datasets")
+                        help="json describing the datasets characteristics", dest="datasets_json")
     parser.add_argument('--datasets_path', type=str, default="../datasets",
                         help="base folder in which are contained datasets", dest="datasets_path")
     

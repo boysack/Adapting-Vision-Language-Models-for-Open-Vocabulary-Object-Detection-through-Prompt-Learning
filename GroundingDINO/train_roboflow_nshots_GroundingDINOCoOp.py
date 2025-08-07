@@ -287,15 +287,20 @@ def train(args, dataset, cfg=None, experiment_name=None):
     cap_list = [cap_list] * args.batch_size
 
     logger.debug("build model ... ...")
-    args.captions = captions # used to initialize the learnable_parameter_wrapper
     model, criterion, postprocessors = build_model_main(args)
     wo_class_error = False
     model.to(device)
     logger.debug("build model, done.")
-    
-    #model.learnable_parameter_wrapper.init_parameters(torch.empty((*model.tokenizer(captions, padding="longest", return_tensors="pt")["input_ids"].shape, model.ctx_dim)).to("cuda"))
 
     model_without_ddp = model
+
+    # load pretrained model
+    if args.frozen_weights is not None:
+        checkpoint = torch.load(args.frozen_weights, map_location='cpu')
+        model_without_ddp.load_state_dict(clean_state_dict(checkpoint['model']), strict=False)
+    
+    model_without_ddp.init_modules(captions)
+
     #if args.distributed: # XXX: dist
     if False:
         model = torch.nn.parallel.DistributedDataParallel(model, device_ids=[args.gpu], find_unused_parameters=args.find_unused_params)
@@ -317,7 +322,7 @@ def train(args, dataset, cfg=None, experiment_name=None):
             param.requires_grad_(False)
 
     logger.info("params after freezing:\n"+json.dumps({n: p.numel() for n, p in model.named_parameters() if p.requires_grad}, indent=2))
-    
+
     optimizer = torch.optim.AdamW(param_dicts, lr=args.lr, weight_decay=args.weight_decay)
 
     logger.debug("build dataset ... ...")
@@ -332,16 +337,6 @@ def train(args, dataset, cfg=None, experiment_name=None):
 
     # build train and validation dataset
     # moved up
-    """ datasetinfo_train = {
-        "root": os.path.join(args.dataset_path, "train"), 
-        "anno": os.path.join(args.dataset_path, "train", f"_annotations.coco.{cfg.shots}shots.json")
-    }
-    
-    image_set = "train" # use train_reg instead of train to disable augmentation (fix resize + normalization)
-    logger.info(f"image_set used (it influences the augmentation): {image_set}")
-    dataset_train = build(image_set=image_set, args=args, datasetinfo=datasetinfo_train)
-    #dataset_train = build(image_set=image_set, args=args, datasetinfo=datasetinfo_train)
-    args.n_cls = len(dataset_train.coco.dataset["categories"])-1 #ignore one category """
 
     datasetinfo_valid = {
         "root": os.path.join(args.dataset_path, "valid"), 
@@ -386,11 +381,6 @@ def train(args, dataset, cfg=None, experiment_name=None):
         milestones=[cfg.warmup_epochs]
     )
     logger.info(f"lr_scheduler created")
-
-    # load pretrained model
-    if args.frozen_weights is not None:
-        checkpoint = torch.load(args.frozen_weights, map_location='cpu')
-        model_without_ddp.load_state_dict(clean_state_dict(checkpoint['model']), strict=False)
 
     output_dir = Path(args.output_dir)
     if args.resume and os.path.exists(args.resume_path):
