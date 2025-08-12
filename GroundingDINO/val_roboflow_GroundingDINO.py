@@ -191,6 +191,14 @@ def evaluation_loop(args, datasets_base_folder, dataset_folder_name, output_base
         dataset, batch_size=1, shuffle=False, num_workers=args.num_workers, collate_fn=collate_fn)
     cfg.n_cls = len(dataset.coco.dataset["categories"])
 
+    # build captions
+    category_dict = dataset.coco.dataset['categories']
+    cat_list = [item['name'] for item in category_dict]
+    caption = " . ".join(cat_list) + ' .'
+    print("Input text prompt:", caption)
+
+    cfg.captions = caption
+
     # build model
     if args.prompt_checkpoint_name:
         cfg.anno_path = os.path.join(datasets_base_folder, dataset_folder_name, split, "_annotations.coco.json")
@@ -215,12 +223,6 @@ def evaluation_loop(args, datasets_base_folder, dataset_folder_name, output_base
     # build evaluator
     evaluator = CocoGroundingEvaluator(
         dataset.coco, iou_types=("bbox",), useCats=True)
-
-    # build captions
-    category_dict = dataset.coco.dataset['categories']
-    cat_list = [item['name'] for item in category_dict]
-    caption = " . ".join(cat_list) + ' .'
-    print("Input text prompt:", caption)
 
     # run inference
     predictions = {}
