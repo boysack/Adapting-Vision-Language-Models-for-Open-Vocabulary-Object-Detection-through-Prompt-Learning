@@ -750,7 +750,7 @@ def build_groundingdinocoop(args):
 
         # tune bert output to have a baseline
         text_enc_tuning = args.text_enc_tuning if hasattr(args, "text_enc_tuning") else None,
-        captions = args.captions
+        #captions = args.captions
     )
 
     matcher = build_matcher(args)
@@ -795,7 +795,7 @@ def build_groundingdinocoop(args):
     criterion = SetCriterion(matcher=matcher, weight_dict=weight_dict, focal_alpha=args.focal_alpha, focal_gamma=args.focal_gamma, losses=losses)
     criterion.to(args.device)
 
-    postprocessors = {'bbox': PostProcess(num_select=args.num_select, text_encoder_type=args.text_encoder_type, nms_iou_threshold=args.nms_iou_threshold, args=args, anno_path=args.anno_path)}
+    postprocessors = {'bbox': PostProcess(num_select=args.num_select, text_encoder_type=args.text_encoder_type, nms_iou_threshold=args.nms_iou_threshold, anno_path=args.anno_path)}
 
     if args.anno_path is None:
         raise ValueError("anno_path must be provided for PostProcess initialization")
@@ -805,7 +805,7 @@ def build_groundingdinocoop(args):
     cap_list = [[item['name'] for item in category_dict]]
     captions = [" . ".join(cl) + ' .' for cl in cap_list]
 
-    # match postprocessor config with model config
+    # TODO: check if removable match postprocessor config with model config
     postprocessors["bbox"].positive_map = get_positive_map_mode(model,cap_list, captions)
 
     return model, criterion, postprocessors
@@ -1275,7 +1275,7 @@ class SetCriterion(nn.Module):
 class PostProcess(nn.Module):
     """ This module converts the model's output into the format expected by the coco api"""
     #def __init__(self, num_select=100, coco_api=None, text_encoder_type='text_encoder_type', nms_iou_threshold=-1,args=None) -> None:
-    def __init__(self, num_select=100, text_encoder_type='text_encoder_type', nms_iou_threshold=-1, args=None, anno_path=None) -> None:
+    def __init__(self, num_select=100, text_encoder_type='text_encoder_type', nms_iou_threshold=-1, anno_path=None) -> None:
         super().__init__()
         self.num_select = num_select
         self.tokenizer = get_tokenlizer.get_tokenlizer(text_encoder_type)
@@ -1309,7 +1309,7 @@ class PostProcess(nn.Module):
         for i in range(pos_map.shape[0]):
             new_pos_map[i+1] = pos_map[i] # XXX: leave 0 to 0 class, ignoring it (?)
         
-        #self.positive_map = new_pos_map
+        #self.positive_map = pos_map
         self.positive_map = pos_map
         self.nms_iou_threshold=nms_iou_threshold
 
@@ -1332,13 +1332,13 @@ class PostProcess(nn.Module):
             if pos_maps[label_ind].sum() != 0:
                 pos_maps[label_ind]=pos_maps[label_ind]/pos_maps[label_ind].sum()
 
-        prob_to_label = prob_to_token @ pos_maps.T
+        prob_to_label = prob_to_token @ pos_maps.T # bs, 900, n_lab ??
 
         assert len(out_logits) == len(target_sizes)
         assert target_sizes.shape[1] == 2
 
         prob = prob_to_label
-        topk_values, topk_indexes = torch.topk(prob.view(prob.shape[0], -1), min(num_select, prob.shape[1]), dim=1)
+        topk_values, topk_indexes = torch.topk(prob.view(prob.shape[0], -1), min(num_select, prob.shape[1]), dim=1) #min(num_select, prob.shape[1]*prob.shape[2])
         scores = topk_values
         topk_boxes = torch.div(topk_indexes, prob.shape[2], rounding_mode='trunc')
         labels = topk_indexes % prob.shape[2]
@@ -1365,7 +1365,7 @@ class PostProcess(nn.Module):
             results = [{'scores': s, 'labels': l, 'boxes': b} for s, l, b in zip(scores, labels, boxes)]
 
         # TODO: isn't this making useless the nms?
-        results = [{'scores': s, 'labels': l, 'boxes': b} for s, l, b in zip(scores, labels, boxes)]
+        results = [{'scores': s, 'labels': l+1, 'boxes': b} for s, l, b in zip(scores, labels, boxes)]
         return results
 
 # tokenized, label_list, cap_list, caption

@@ -115,7 +115,6 @@ class PostProcessCocoGrounding(nn.Module):
         for i in range(positive_map.shape[0]):
             new_pos_map[i+1] = positive_map[i] # XXX: leave 0 to 0 class, ignoring it (?)
         
-        
         self.positive_map = new_pos_map
 
     @torch.no_grad()
@@ -222,6 +221,7 @@ def evaluation_loop(args, datasets_base_folder, dataset_folder_name, output_base
     caption = " . ".join(cat_list) + ' .'
     print("Input text prompt:", caption)
 
+
     # run inference
     predictions = {}
     start = time.time()
@@ -239,10 +239,6 @@ def evaluation_loop(args, datasets_base_folder, dataset_folder_name, output_base
         results = postprocessor(outputs, orig_target_sizes)
         cocogrounding_res = {
             target["image_id"]: output for target, output in zip(targets, results)}
-        # TODO: check if correct
-        for output in cocogrounding_res.values():
-            if 'labels' in output:
-                output['labels'] = output['labels'] + 1
         evaluator.update(cocogrounding_res)
 
         if (i+1) % 30 == 0:

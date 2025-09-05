@@ -548,7 +548,7 @@ class TransformerEncoder(nn.Module):
             #         import ipdb; ipdb.set_trace()
             if self.fusion_layers:
                 if self.use_checkpoint:
-                    memory_text, memory_text = checkpoint.checkpoint(
+                    output, memory_text = checkpoint.checkpoint(
                         self.fusion_layers[layer_id],
                         output,
                         memory_text,
