@@ -36,7 +36,7 @@
             "name": "val_roboflow_GroundingDINOCoOp coop gd",
             "type": "debugpy",
             "request": "launch",
-            "program": "${workspaceFolder}/GroundingDINO/val_roboflow_GroundingDINO.py",
+            "program": "${workspaceFolder}/GroundingDINO/val_roboflow_GroundingDINO_ref.py",
             "cwd": "${workspaceFolder}/GroundingDINO",
             "args": [
                 "-c", "groundingdino/config/GroungingDINO_SwinB_cfg_coop_after_text.py",

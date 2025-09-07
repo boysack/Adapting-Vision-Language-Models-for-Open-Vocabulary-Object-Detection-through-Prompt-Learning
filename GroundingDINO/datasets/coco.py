@@ -672,8 +672,13 @@ def build(image_set, args, datasetinfo):
             return_masks=args.masks,
             aux_target_hacks=None,
         )
+    dataset = remove_first_category(dataset)
     return dataset
 
+def remove_first_category(dataset):
+    # remove the category with index 0 if present
+    dataset.coco.dataset['categories'] = [cat for cat in dataset.coco.dataset['categories'] if cat['id'] != 0]
+    return dataset
 
 if __name__ == "__main__":
     # Objects365 Val example

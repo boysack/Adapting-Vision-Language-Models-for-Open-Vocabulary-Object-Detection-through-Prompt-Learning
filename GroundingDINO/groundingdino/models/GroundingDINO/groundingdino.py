@@ -409,17 +409,7 @@ def build_groundingdino(args):
         max_text_len=args.max_text_len,
     )
 
-    # TODO: imported from groundingdinocoop (move to a different file)
-    """ from .groundingdino_coop import PostProcess
+    from .groundingdino_coop import PostProcess, get_positive_map_mode
     postprocessors = {'bbox': PostProcess(num_select=args.num_select, text_encoder_type=args.text_encoder_type, nms_iou_threshold=args.nms_iou_threshold, anno_path=args.anno_path)}
 
-    from val_roboflow_GroundingDINO import PostProcessCocoGrounding as PostProcess
-    from pycocotools.coco import COCO
-    coco_api = COCO(args.anno_path)
-    postprocessors = {'bbox': PostProcess(num_select=args.num_select, coco_api=coco_api, tokenlizer=model.tokenizer)}
-
-    # not able to be trained (no loss) 
-    return model, None, postprocessors
-    
-    """
-    return model
+    return model, None, postprocessors # not trainable

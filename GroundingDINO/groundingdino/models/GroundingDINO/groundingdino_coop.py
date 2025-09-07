@@ -797,6 +797,8 @@ def build_groundingdinocoop(args):
 
     postprocessors = {'bbox': PostProcess(num_select=args.num_select, text_encoder_type=args.text_encoder_type, nms_iou_threshold=args.nms_iou_threshold, anno_path=args.anno_path)}
 
+    # the positive map assignment is deferred here to use get_positive_map_mode
+    # TODO: change it to happen inside the PostProcess class, take care that not all models have it
     if args.anno_path is None:
         raise ValueError("anno_path must be provided for PostProcess initialization")
     coco = COCO(args.anno_path)
@@ -1289,7 +1291,7 @@ class PostProcess(nn.Module):
         caption = " . ".join(cat_list) + ' .'
         tokenized = self.tokenizer(caption, padding="longest", return_tensors="pt")
         label_list = torch.arange(len(cat_list))
-        pos_map=create_positive_map(tokenized, label_list, cat_list, caption)
+        pos_map = create_positive_map(tokenized, label_list, cat_list, caption)
         # build a mapping from label_id to pos_map
         """ 
         if args.use_coco_eval:
@@ -1304,14 +1306,14 @@ class PostProcess(nn.Module):
         self.positive_map = pos_map 
         """
 
-        # used for roboflow class mapping (ignore 0)
+        """ # used for roboflow class mapping (ignore 0)
         new_pos_map = torch.zeros((pos_map.shape[0]+1, 256))
         for i in range(pos_map.shape[0]):
             new_pos_map[i+1] = pos_map[i] # XXX: leave 0 to 0 class, ignoring it (?)
-        
-        #self.positive_map = pos_map
+        self.positive_map = new_pos_map
+         """
         self.positive_map = pos_map
-        self.nms_iou_threshold=nms_iou_threshold
+        self.nms_iou_threshold = nms_iou_threshold
 
     @torch.no_grad()
     def forward(self, outputs, target_sizes, not_to_xyxy=False, test=False):
