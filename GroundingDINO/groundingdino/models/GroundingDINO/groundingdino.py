@@ -409,7 +409,7 @@ def build_groundingdino(args):
         max_text_len=args.max_text_len,
     )
 
-    from .groundingdino_coop import PostProcess, get_positive_map_mode
+    from .groundingdino_coop import PostProcess #, get_positive_map_mode # TODO: check if is possible to make get_positive_map_mode work
     postprocessors = {'bbox': PostProcess(num_select=args.num_select, text_encoder_type=args.text_encoder_type, nms_iou_threshold=args.nms_iou_threshold, anno_path=args.anno_path)}
 
     return model, None, postprocessors # not trainable

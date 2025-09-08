@@ -37,7 +37,7 @@ from pycocotools.coco import COCO
 import wandb
 
 def get_args_parser():
-    parser = argparse.ArgumentParser('Set transformer detector', add_help=False)
+    parser = argparse.ArgumentParser('GroundingDINOCoOp training and evaluation script')
     # configuration
     parser.add_argument('--config_file', '-c', type=str, required=True)
     parser.add_argument('--options',
@@ -53,7 +53,6 @@ def get_args_parser():
     parser.add_argument('--fix_size', action='store_true') # used inside coco.py/make_coco_transforms
 
     # training
-    # TODO: this is probably retrieved dinamically
     parser.add_argument('--outputs_path', '-o', type=str, default='results', help='path where to save')
 
     # TODO: cast this to one argument (this is actually prompt learner checkpoint, rename it)
@@ -92,7 +91,7 @@ def get_args_parser():
     parser.add_argument('--make_runs_comparable', action='store_true', help='make seed deterministic for each experiment', dest='make_runs_comparable')
     parser.add_argument('--note', default='', help='add some notes to the experiment')
     
-    return parser
+    return parser.parse_args()
 
 def build_model_main(args):
     # we use register to maintain models from catdet6 on.
@@ -100,7 +99,6 @@ def build_model_main(args):
     assert args.modelname in MODULE_BUILD_FUNCS._module_dict
 
     build_func = MODULE_BUILD_FUNCS.get(args.modelname)
-    # TODO: this is not valid for normal groundingdino, since it returns just model, BUT groundingdino doens't need to train
     model, criterion, postprocessors = build_func(args)
     return model, criterion, postprocessors
 
@@ -388,7 +386,7 @@ def train(args, dataset, cfg=None, experiment_name=None):
     logger.info(f"lr_scheduler created")
 
     # load pretrained model
-    if args.frozen_weights is not None:
+    if args.frozen_weights is not None: 
         checkpoint = torch.load(args.frozen_weights, map_location='cpu')
         model_without_ddp.load_state_dict(clean_state_dict(checkpoint['model']), strict=False)
 
@@ -600,18 +598,18 @@ def create_nshots_coco_anns(annotation_folder, nshots, overwrite=False):
     }
     return ret
 
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser('GroundingDINOCoOp training and evaluation script', parents=[get_args_parser()])
-    args = parser.parse_args()
+def main(args):
+    # load config file
+    print(f"Loading config file {args.config_file}")
+    cfg = SLConfig.fromfile(args.config_file)
+
     with open(args.datasets_json, "r") as f:
         d = json.load(f)    
         datasets = d["datasets"]
         key = d["key"]
+
     # download datasets, if not already downloaded
     download_many(datasets, key, args.datasets_path)
-    # load config file
-    print(f"Loading config file {args.config_file}")
-    cfg = SLConfig.fromfile(args.config_file)
     # TODO: merge_from_dict(args.options)??
 
     for experiment in range(args.experiments):
@@ -626,7 +624,6 @@ if __name__ == '__main__':
             torch.backends.cudnn.deterministic = True
             torch.backends.cudnn.benchmark = False
         
-
         # get the max suffix for each dataset (used to match the run_number in each dataset)
         glob_suffix = 0
         for dataset in datasets:
@@ -648,21 +645,14 @@ if __name__ == '__main__':
         experiment_name = f'{cfg.model_desc}-seed_{args.seed}-{glob_suffix}'
         print(f"Run name: {experiment_name}")
 
-        # Remove the single wandb.init() call here
-        # if args.wandb_log:
-        #     wandb.init(
-        #         project="groundingdinocoop",
-        #         name=experiment_name,
-        #         config={**vars(args), **cfg._cfg_dict.to_dict()} 
-        #     )
-
         for dataset in datasets:
             # create a unique output_dir for this run
             args.output_dir = os.path.join(args.outputs_path, get_dataset_key(dataset), experiment_name)
-            if os.path.exists(args.output_dir):
-                raise FileExistsError(f"Output directory {args.output_dir} already exists. Please remove it or choose a different run name.")
-            os.makedirs(args.output_dir)
-
+            try:
+                os.makedirs(args.output_dir)
+            except OSError: # already exists
+                print(f"Output dir {args.output_dir} already exists, skipping {get_dataset_key(dataset)} dataset")
+                continue
             args.dataset_path = os.path.join(args.datasets_path, get_dataset_key(dataset))
             args.anno_path = os.path.join(args.datasets_path, get_dataset_key(dataset), "train", "_annotations.coco.json")
 
@@ -676,8 +666,6 @@ if __name__ == '__main__':
             import cProfile
             import pstats
 
-            
-
             with cProfile.Profile() as pr:
                 train(args, dataset, cfg, experiment_name)
             stats = pstats.Stats(pr)
@@ -686,10 +674,10 @@ if __name__ == '__main__':
             """ 
             stats.dump_stats(os.path.join(output_dir, "profile_stats.prof")) 
             """
-        
-        # Remove the single wandb.finish() call here
-        # if args.wandb_log:
-        #     wandb.finish()
+
+if __name__ == '__main__':
+    args = get_args_parser()
+    main(args)
 
 """
 python train_roboflow_nshots_GroundingDINOCoOp.py \
