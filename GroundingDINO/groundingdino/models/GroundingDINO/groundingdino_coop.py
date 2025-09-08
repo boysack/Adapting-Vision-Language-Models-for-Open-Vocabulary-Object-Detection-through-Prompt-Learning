@@ -35,7 +35,7 @@ from groundingdino.util.misc import (
     is_dist_avail_and_initialized,
     nested_tensor_from_tensor_list,
 )
-from groundingdino.util.utils import get_phrases_from_posmap
+from groundingdino.util.utils import clean_state_dict, get_phrases_from_posmap
 from groundingdino.util.visualizer import COCOVisualizer
 from groundingdino.util.vl_utils import create_positive_map_from_span
 from pycocotools.coco import COCO
@@ -667,7 +667,7 @@ class GroundingDINOCoOp(nn.Module):
         tokenized = self.tokenizer(captions, padding="longest", return_tensors="pt")
         return tokenized, label_list, cap_list, captions
 
-    def save(self, output_dir, epoch, optimizer, lr_scheduler, args, suffix=None):
+    def save(self, output_dir, epoch, optimizer, lr_scheduler, args, name="prompt_learner", suffix=None):
         if suffix:
             checkpoint_path = output_dir / f'prompt_checkpoint_{suffix}.pth'
         else:
@@ -681,7 +681,29 @@ class GroundingDINOCoOp(nn.Module):
         }
         torch.save(prompt_ckpt, checkpoint_path)
 
-    #TODO: load
+    def load(self, checkpoint_path, name="model", load_module=False):
+        # load a submodule of the model
+        if load_module:
+            module = getattr(self, name) # raise Exception if not insider
+            module.load_state_dict(clean_state_dict(checkpoint[name]), strict=False)
+        
+        # load a pretrained model
+        else:
+            checkpoint = torch.load(checkpoint_path, map_location='cpu')
+            self.load_state_dict(clean_state_dict(checkpoint[model_name]), strict=False)
+        
+    def load_resume(self, checkpoint_path, model_name="model", to_resume=["optimizer", "lr_scheduler", "epoch"], load_module=False):
+        if load_module:
+            if self.text_enc_tuning:
+                self.learnable_parameter_wrapper.load_state_dict(clean_state_dict(checkpoint[model_name]), strict=False)
+            elif self.prompt_learner:
+                self.prompt_learner.load_state_dict(clean_state_dict(checkpoint[model_name]), strict=False)
+            else:
+                raise Exception("No module to load.")
+        # load a pretrained model
+        else:
+            checkpoint = torch.load(checkpoint_path, map_location='cpu')
+            self.load_state_dict(clean_state_dict(checkpoint[model_name]), strict=False)
 
 @MODULE_BUILD_FUNCS.registe_with_name(module_name="groundingdinocoop")
 def build_groundingdinocoop(args):
@@ -728,7 +750,7 @@ def build_groundingdinocoop(args):
 
         # tune bert output to have a baseline
         text_enc_tuning = args.text_enc_tuning if hasattr(args, "text_enc_tuning") else None,
-        captions = args.captions
+        #captions = args.captions
     )
 
     matcher = build_matcher(args)
@@ -773,8 +795,10 @@ def build_groundingdinocoop(args):
     criterion = SetCriterion(matcher=matcher, weight_dict=weight_dict, focal_alpha=args.focal_alpha, focal_gamma=args.focal_gamma, losses=losses)
     criterion.to(args.device)
 
-    postprocessors = {'bbox': PostProcess(num_select=args.num_select, text_encoder_type=args.text_encoder_type, nms_iou_threshold=args.nms_iou_threshold, args=args, anno_path=args.anno_path)}
+    postprocessors = {'bbox': PostProcess(num_select=args.num_select, text_encoder_type=args.text_encoder_type, nms_iou_threshold=args.nms_iou_threshold, anno_path=args.anno_path)}
 
+    # the positive map assignment is deferred here to use get_positive_map_mode
+    # TODO: change it to happen inside the PostProcess class, take care that not all models have it
     if args.anno_path is None:
         raise ValueError("anno_path must be provided for PostProcess initialization")
     coco = COCO(args.anno_path)
@@ -783,7 +807,7 @@ def build_groundingdinocoop(args):
     cap_list = [[item['name'] for item in category_dict]]
     captions = [" . ".join(cl) + ' .' for cl in cap_list]
 
-    # match postprocessor config with model config
+    # TODO: check if removable match postprocessor config with model config
     postprocessors["bbox"].positive_map = get_positive_map_mode(model,cap_list, captions)
 
     return model, criterion, postprocessors
@@ -1253,7 +1277,7 @@ class SetCriterion(nn.Module):
 class PostProcess(nn.Module):
     """ This module converts the model's output into the format expected by the coco api"""
     #def __init__(self, num_select=100, coco_api=None, text_encoder_type='text_encoder_type', nms_iou_threshold=-1,args=None) -> None:
-    def __init__(self, num_select=100, text_encoder_type='text_encoder_type', nms_iou_threshold=-1, args=None, anno_path=None) -> None:
+    def __init__(self, num_select=100, text_encoder_type='text_encoder_type', nms_iou_threshold=-1, anno_path=None) -> None:
         super().__init__()
         self.num_select = num_select
         self.tokenizer = get_tokenlizer.get_tokenlizer(text_encoder_type)
@@ -1267,7 +1291,7 @@ class PostProcess(nn.Module):
         caption = " . ".join(cat_list) + ' .'
         tokenized = self.tokenizer(caption, padding="longest", return_tensors="pt")
         label_list = torch.arange(len(cat_list))
-        pos_map=create_positive_map(tokenized, label_list, cat_list, caption)
+        pos_map = create_positive_map(tokenized, label_list, cat_list, caption)
         # build a mapping from label_id to pos_map
         """ 
         if args.use_coco_eval:
@@ -1282,14 +1306,14 @@ class PostProcess(nn.Module):
         self.positive_map = pos_map 
         """
 
-        # used for roboflow class mapping (ignore 0)
+        """ # used for roboflow class mapping (ignore 0)
         new_pos_map = torch.zeros((pos_map.shape[0]+1, 256))
         for i in range(pos_map.shape[0]):
             new_pos_map[i+1] = pos_map[i] # XXX: leave 0 to 0 class, ignoring it (?)
-        
-        #self.positive_map = new_pos_map
+        self.positive_map = new_pos_map
+         """
         self.positive_map = pos_map
-        self.nms_iou_threshold=nms_iou_threshold
+        self.nms_iou_threshold = nms_iou_threshold
 
     @torch.no_grad()
     def forward(self, outputs, target_sizes, not_to_xyxy=False, test=False):
@@ -1310,13 +1334,13 @@ class PostProcess(nn.Module):
             if pos_maps[label_ind].sum() != 0:
                 pos_maps[label_ind]=pos_maps[label_ind]/pos_maps[label_ind].sum()
 
-        prob_to_label = prob_to_token @ pos_maps.T
+        prob_to_label = prob_to_token @ pos_maps.T # bs, 900, n_lab ??
 
         assert len(out_logits) == len(target_sizes)
         assert target_sizes.shape[1] == 2
 
         prob = prob_to_label
-        topk_values, topk_indexes = torch.topk(prob.view(prob.shape[0], -1), min(num_select, prob.shape[1]), dim=1)
+        topk_values, topk_indexes = torch.topk(prob.view(prob.shape[0], -1), min(num_select, prob.shape[1]), dim=1) #min(num_select, prob.shape[1]*prob.shape[2])
         scores = topk_values
         topk_boxes = torch.div(topk_indexes, prob.shape[2], rounding_mode='trunc')
         labels = topk_indexes % prob.shape[2]
@@ -1343,7 +1367,7 @@ class PostProcess(nn.Module):
             results = [{'scores': s, 'labels': l, 'boxes': b} for s, l, b in zip(scores, labels, boxes)]
 
         # TODO: isn't this making useless the nms?
-        results = [{'scores': s, 'labels': l, 'boxes': b} for s, l, b in zip(scores, labels, boxes)]
+        results = [{'scores': s, 'labels': l+1, 'boxes': b} for s, l, b in zip(scores, labels, boxes)]
         return results
 
 # tokenized, label_list, cap_list, caption

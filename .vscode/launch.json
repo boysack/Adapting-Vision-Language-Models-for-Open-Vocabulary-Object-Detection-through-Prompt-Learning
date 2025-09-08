@@ -19,13 +19,27 @@
             "console": "integratedTerminal"
         },
         {
-            "name": "val_roboflow_GroundingDINOCoOp",
+            "name": "val_roboflow_GroundingDINOCoOp vanilla gd",
             "type": "debugpy",
             "request": "launch",
             "program": "${workspaceFolder}/GroundingDINO/val_roboflow_GroundingDINO.py",
             "cwd": "${workspaceFolder}/GroundingDINO",
             "args": [
-                "-c", "./groundingdino/config/GroungingDINO_SwinB_cfg_coop_after_text.py",
+                "-c", "groundingdino/config/GroundingDINO_SwinB_cfg.py",
+                "-p", "weights/groundingdino_swinb_cogcoor.pth",
+                "-e", "groundingdino-swin_B_384_22k-bert-base-uncased"
+            ],
+            "console": "integratedTerminal",
+            "justMyCode": false,
+        },
+        {
+            "name": "val_roboflow_GroundingDINOCoOp coop gd",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/GroundingDINO/val_roboflow_GroundingDINO_ref.py",
+            "cwd": "${workspaceFolder}/GroundingDINO",
+            "args": [
+                "-c", "groundingdino/config/GroungingDINO_SwinB_cfg_coop_after_text.py",
                 "-p", "weights/groundingdino_swinb_cogcoor.pth",
                 "-e", "groundingdinocoop-swin_B_384_22k-bert-base-uncased-lr_002-shots_4-uctx_8-after_text-seed_42-1",
                 "--prompt_checkpoint_name", "prompt_checkpoint_best.pth",
