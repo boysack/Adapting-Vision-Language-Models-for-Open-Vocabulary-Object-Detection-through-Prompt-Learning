@@ -149,7 +149,7 @@ def main(args):
     #print(f"Loading config file {args.config_file}")
     #cfg = SLConfig.fromfile(args.config_file)
 
-    with open(args.datasets, "r") as f:
+    with open(args.datasets_json, "r") as f:
         d = json.load(f)
         datasets = d["datasets"]
         key = d["key"]

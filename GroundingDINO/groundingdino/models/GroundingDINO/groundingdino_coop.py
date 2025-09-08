@@ -97,8 +97,7 @@ class GroundingDINOCoOp(nn.Module):
         is_detection = True,
 
         # encoder features training
-        text_enc_tuning = None,
-        captions = None # pass the vanilla version of the captions here to initialize the LearnableParameterWrapper
+        text_enc_tuning = None
     ):
         """Initializes the model.
         Parameters:
@@ -170,28 +169,8 @@ class GroundingDINOCoOp(nn.Module):
 
         if self.text_enc_tuning == True:
             self.learnable_parameter_wrapper = LearnableParameterWrapper()
-            # to test
-            """ 
-            init_normal = nn.init.normal_(torch.zeros((16,256)), std=0.02)
-            if torch.cuda.is_available():
-                self.to("cuda")
-                init_normal.to("cuda")
-            self.learnable_parameter_wrapper.init_parameters(init_normal)
-            """
-            
-            if self.prompt_learner_level == "after_text":
-                # initialize parameters
-                self.text_forward_after(captions, captions) # device="cuda", take care
-            elif self.prompt_learner_level == "before_text":
-                self.text_forward_before(captions)
-            else:
-                raise ValueError(f"Unknown prompt_learner_level. Choose among {PROMPT_LEARNER_LEVEL_DICT}")
-            
-            self.n_ctx = 0
         else:
             self.prompt_learner = PromptLearner(n_ctx, ctx_dim, prompt_learner_level, ctx_init, self.tokenizer, self.bert.embeddings, csc=csc, n_cls=n_cls, initialize_from_unused=initialize_from_unused)
-
-
 
         # prepare input projection layers
         if num_feature_levels > 1:
@@ -299,9 +278,29 @@ class GroundingDINOCoOp(nn.Module):
     def init_ref_points(self, use_num_queries):
         self.refpoint_embed = nn.Embedding(use_num_queries, self.query_dim)
 
-    def unset_text_features(self, tokenized, text_dict):
-        self.tokenized = tokenized
-        self.text_dict = text_dict
+    def init_modules(self, captions=None):
+        if self.prompt_learner:
+            pass
+        elif self.learnable_parameter_wrapper and captions:
+            # to test
+            """ 
+            init_normal = nn.init.normal_(torch.zeros((16,256)), std=0.02)
+            if torch.cuda.is_available():
+                self.to("cuda")
+                init_normal.to("cuda")
+            self.learnable_parameter_wrapper.init_parameters(init_normal)
+            """
+            if self.prompt_learner_level == "after_text":
+                # initialize parameters
+                self.text_forward_after(captions, captions) # device="cuda", take care
+            elif self.prompt_learner_level == "before_text":
+                self.text_forward_before(captions)
+            else:
+                raise ValueError(f"Unknown prompt_learner_level. Choose among {PROMPT_LEARNER_LEVEL_DICT}")
+            
+            self.n_ctx = 0
+        else:
+            raise ValueError("Unknown modules initialization.")
 
     def forward(self, samples: NestedTensor, targets: List = None, **kw):
         """The forward expects a NestedTensor, which consists of:
@@ -525,7 +524,7 @@ class GroundingDINOCoOp(nn.Module):
 
         # if text features previously set
         if self.text_enc_tuning and self.learnable_parameter_wrapper and self.learnable_parameter_wrapper.is_initialized:
-            text_dict = self.prepare_text_dict(tokenized, tokenized_for_encoder, self.learnable_parameter_wrapper.get_parameters(batch_size=len(captions)))
+            text_dict = self.prepare_text_dict(tokenized, tokenized_for_encoder, self.learnable_parameter_wrapper(len(captions)))
             return tokenized, text_dict
         
         # use the original caption for the bert layer to not influence forward pass with the context
@@ -667,13 +666,13 @@ class GroundingDINOCoOp(nn.Module):
         tokenized = self.tokenizer(captions, padding="longest", return_tensors="pt")
         return tokenized, label_list, cap_list, captions
 
-    def save(self, output_dir, epoch, optimizer, lr_scheduler, args, name="prompt_learner", suffix=None):
+    def save(self, output_dir, epoch, optimizer, lr_scheduler, args, name="model", suffix=None):
         if suffix:
-            checkpoint_path = output_dir / f'prompt_checkpoint_{suffix}.pth'
+            checkpoint_path = output_dir / f'{name}_checkpoint_{suffix}.pth'
         else:
-            checkpoint_path = output_dir / f'prompt_checkpoint{epoch:04}.pth'
+            checkpoint_path = output_dir / f'{name}_checkpoint{epoch:04}.pth'
         prompt_ckpt = {
-            'prompt_learner': self.prompt_learner.state_dict() if self.prompt_learner else self.learnable_parameter_wrapper.state_dict(),
+            name: self.prompt_learner.state_dict() if self.prompt_learner else self.learnable_parameter_wrapper.state_dict(),
             'epoch': epoch,
             'optimizer': optimizer.state_dict(),
             'lr_scheduler': lr_scheduler.state_dict(),
@@ -682,15 +681,15 @@ class GroundingDINOCoOp(nn.Module):
         torch.save(prompt_ckpt, checkpoint_path)
 
     def load(self, checkpoint_path, name="model", load_module=False):
+        checkpoint = torch.load(checkpoint_path, map_location='cpu')
+        
         # load a submodule of the model
         if load_module:
-            module = getattr(self, name) # raise Exception if not insider
+            module = getattr(self, name) # raise Exception if not present 
             module.load_state_dict(clean_state_dict(checkpoint[name]), strict=False)
-        
         # load a pretrained model
         else:
-            checkpoint = torch.load(checkpoint_path, map_location='cpu')
-            self.load_state_dict(clean_state_dict(checkpoint[model_name]), strict=False)
+            self.load_state_dict(clean_state_dict(checkpoint[name]), strict=False)
         
     def load_resume(self, checkpoint_path, model_name="model", to_resume=["optimizer", "lr_scheduler", "epoch"], load_module=False):
         if load_module:
@@ -749,8 +748,7 @@ def build_groundingdinocoop(args):
         cls_loss_wrong = args.cls_loss_wrong,
 
         # tune bert output to have a baseline
-        text_enc_tuning = args.text_enc_tuning if hasattr(args, "text_enc_tuning") else None,
-        #captions = args.captions
+        text_enc_tuning = args.text_enc_tuning if hasattr(args, "text_enc_tuning") else None
     )
 
     matcher = build_matcher(args)
@@ -1010,13 +1008,18 @@ class LearnableParameterWrapper(nn.Module):
         else:
             self.is_initialized = False
 
-    def forward(self):
+    def forward(self, batch_size=1):
         if self.is_initialized:
-            return self.vectors
+            batch_size = batch_size if batch_size > 0 else 1
+            return self.get_parameters(batch_size)
         else:
             raise RuntimeError("LearnableVectorWrapper has not been initialized with a vector.")
 
     def init_parameters(self, vectors: torch.Tensor, train=True):
+        if self.is_initialized:
+            raise Exception("Parameters already initialized.")
+        if vectors.dim() > 3:
+            raise Exception("This implementation works with tensor having max 3 dimensions.")
         if vectors.dim() == 3:
             vectors = vectors[0]
         self.vectors = nn.Parameter(vectors)
