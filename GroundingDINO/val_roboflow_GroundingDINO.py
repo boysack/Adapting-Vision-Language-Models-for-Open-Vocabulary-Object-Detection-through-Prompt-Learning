@@ -36,9 +36,9 @@ def get_args_parser():
     # data processing
     parser.add_argument("--num_select", type=int, default=300,help="number of topk to select")    
 
-    parser.add_argument('--datasets_json', type=str, default="../roboflow_datasets_info.json", help="json describing the datasets characteristics", dest="datasets")
-    parser.add_argument('--datasets_path', type=str, default="../datasets", help="base folder in which are contained datasets", dest="datasets_path")
-    parser.add_argument('--output_base_folder', type=str, default="./results", help="base folder in which are contained the results", dest="output_base_folder")
+    parser.add_argument('--datasets_json', type=str, default="../roboflow_datasets_info.json", help="json describing the datasets characteristics")
+    parser.add_argument('--datasets_path', type=str, default="../datasets", help="base folder in which are contained datasets")
+    parser.add_argument('--output_base_folder', type=str, default="./results", help="base folder in which are contained the results")
     
     return parser.parse_args()
 
