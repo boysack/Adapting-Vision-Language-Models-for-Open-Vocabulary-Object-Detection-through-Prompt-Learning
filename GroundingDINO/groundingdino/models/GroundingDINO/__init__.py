@@ -16,3 +16,4 @@ from .groundingdino import build_groundingdino
 
 # [ADDED]
 from .groundingdino_coop import build_groundingdinocoop
+from .groundingdino_locoop import build_groundingdinolocoop

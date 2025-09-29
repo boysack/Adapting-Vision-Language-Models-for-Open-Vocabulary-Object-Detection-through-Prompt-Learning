@@ -35,7 +35,7 @@ from groundingdino.util.misc import (
     is_dist_avail_and_initialized,
     nested_tensor_from_tensor_list,
 )
-from groundingdino.util.utils import get_phrases_from_posmap
+from groundingdino.util.utils import clean_state_dict, get_phrases_from_posmap
 from groundingdino.util.visualizer import COCOVisualizer
 from groundingdino.util.vl_utils import create_positive_map_from_span
 from pycocotools.coco import COCO
@@ -97,8 +97,7 @@ class GroundingDINOLoCoOp(nn.Module):
         is_detection = True,
 
         # encoder features training
-        text_enc_tuning = None,
-        captions = None # pass the vanilla version of the captions here to initialize the LearnableParameterWrapper
+        text_enc_tuning = None
     ):
         """Initializes the model.
         Parameters:
@@ -167,31 +166,14 @@ class GroundingDINOLoCoOp(nn.Module):
         self.text_enc_tuning = text_enc_tuning
         self.prompt_learner = None
         self.learnable_parameter_wrapper = None
+        self.to_load = None
 
         if self.text_enc_tuning == True:
             self.learnable_parameter_wrapper = LearnableParameterWrapper()
-            # to test
-            """ 
-            init_normal = nn.init.normal_(torch.zeros((16,256)), std=0.02)
-            if torch.cuda.is_available():
-                self.to("cuda")
-                init_normal.to("cuda")
-            self.learnable_parameter_wrapper.init_parameters(init_normal)
-            """
-            
-            if self.prompt_learner_level == "after_text":
-                # initialize parameters
-                self.text_forward_after(captions, captions) # device="cuda", take care
-            elif self.prompt_learner_level == "before_text":
-                self.text_forward_before(captions)
-            else:
-                raise ValueError(f"Unknown prompt_learner_level. Choose among {PROMPT_LEARNER_LEVEL_DICT}")
-            
-            self.n_ctx = 0
+            self.to_load = self.learnable_parameter_wrapper
         else:
             self.prompt_learner = PromptLearner(n_ctx, ctx_dim, prompt_learner_level, ctx_init, self.tokenizer, self.bert.embeddings, csc=csc, n_cls=n_cls, initialize_from_unused=initialize_from_unused)
-
-
+            self.to_load = self.prompt_learner
 
         # prepare input projection layers
         if num_feature_levels > 1:
@@ -299,9 +281,29 @@ class GroundingDINOLoCoOp(nn.Module):
     def init_ref_points(self, use_num_queries):
         self.refpoint_embed = nn.Embedding(use_num_queries, self.query_dim)
 
-    def unset_text_features(self, tokenized, text_dict):
-        self.tokenized = tokenized
-        self.text_dict = text_dict
+    def init_modules(self, captions=None):
+        if self.prompt_learner:
+            pass
+        elif self.learnable_parameter_wrapper and captions:
+            # to test
+            """ 
+            init_normal = nn.init.normal_(torch.zeros((16,256)), std=0.02)
+            if torch.cuda.is_available():
+                self.to("cuda")
+                init_normal.to("cuda")
+            self.learnable_parameter_wrapper.init_parameters(init_normal)
+            """
+            if self.prompt_learner_level == "after_text":
+                # initialize parameters
+                self.text_forward_after(captions, captions) # device="cuda", take care
+            elif self.prompt_learner_level == "before_text":
+                self.text_forward_before(captions)
+            else:
+                raise ValueError(f"Unknown prompt_learner_level. Choose among {PROMPT_LEARNER_LEVEL_DICT}")
+            
+            self.n_ctx = 0
+        else:
+            raise ValueError("Unknown modules initialization.")
 
     def forward(self, samples: NestedTensor, targets: List = None, **kw):
         """The forward expects a NestedTensor, which consists of:
@@ -329,7 +331,7 @@ class GroundingDINOLoCoOp(nn.Module):
         if isinstance(samples, (list, torch.Tensor)):
             samples = nested_tensor_from_tensor_list(samples)
         if not hasattr(self, 'features') or not hasattr(self, 'poss'):
-            self.set_image_tensor(samples) # TODO: locoop -> check what's inside self.features (if are local, probably they are)
+            self.set_image_tensor(samples)
 
         srcs = []
         masks = []
@@ -390,6 +392,16 @@ class GroundingDINOLoCoOp(nn.Module):
             for j in range(len_td):
                 if text_dict['text_token_mask'][b][j] == True:
                     out['text_mask'][b][j] = True
+
+        # Pass similarity information for LoCoOp regularization
+        if 'mem_text_sim_levels' in text_dict:
+            out['mem_text_sim_levels'] = text_dict['mem_text_sim_levels']
+        if 'mem_spatial_shapes' in text_dict:
+            out['mem_spatial_shapes'] = text_dict['mem_spatial_shapes']
+        if 'mem_mask_levels' in text_dict:
+            out['mem_mask_levels'] = text_dict['mem_mask_levels']
+        if 'mem_original_text_len' in text_dict:
+            out['mem_original_text_len'] = text_dict['mem_original_text_len']
 
         # for intermediate outputs
         if self.aux_loss:
@@ -527,7 +539,7 @@ class GroundingDINOLoCoOp(nn.Module):
 
         # if text features previously set
         if self.text_enc_tuning and self.learnable_parameter_wrapper and self.learnable_parameter_wrapper.is_initialized:
-            text_dict = self.prepare_text_dict(tokenized, tokenized_for_encoder, self.learnable_parameter_wrapper.get_parameters(batch_size=len(captions)))
+            text_dict = self.prepare_text_dict(tokenized, tokenized_for_encoder, self.learnable_parameter_wrapper(len(captions)))
             return tokenized, text_dict
         
         # use the original caption for the bert layer to not influence forward pass with the context
@@ -668,22 +680,52 @@ class GroundingDINOLoCoOp(nn.Module):
 
         tokenized = self.tokenizer(captions, padding="longest", return_tensors="pt")
         return tokenized, label_list, cap_list, captions
-
-    def save(self, output_dir, epoch, optimizer, lr_scheduler, args, suffix=None):
-        if suffix:
-            checkpoint_path = output_dir / f'prompt_checkpoint_{suffix}.pth'
-        else:
-            checkpoint_path = output_dir / f'prompt_checkpoint{epoch:04}.pth'
-        prompt_ckpt = {
-            'prompt_learner': self.prompt_learner.state_dict() if self.prompt_learner else self.learnable_parameter_wrapper.state_dict(),
+    
+    def save_module(self, checkpoint_path, epoch, optimizer, lr_scheduler, args, module_name, key_name=None, suffix=None):
+        if key_name is None:
+            key_name = module_name
+        prompt_chk = {
+            key_name: getattr(self, module_name).state_dict(),
             'epoch': epoch,
-            'optimizer': optimizer.state_dict(),
-            'lr_scheduler': lr_scheduler.state_dict(),
+            'optimizer': optimizer.state_dict() if optimizer else None,
+            'lr_scheduler': lr_scheduler.state_dict() if optimizer else None,
             'args': args,
         }
-        torch.save(prompt_ckpt, checkpoint_path)
+        torch.save(prompt_chk, checkpoint_path)
 
-    #TODO: load
+    def save(self, output_dir, epoch, optimizer, lr_scheduler, args, name="model", suffix=None):
+        if suffix:
+            checkpoint_path = os.path.join(output_dir, f'{name.split("_")[0]}_checkpoint_{suffix}.pth')
+        else:
+            checkpoint_path = os.path.join(output_dir, f'{name.split("_")[0]}_checkpoint{epoch:04}.pth')
+        if name == "model":
+            self.save_module(checkpoint_path, epoch, optimizer, lr_scheduler, args, module_name='self', key_name=name, suffix=suffix)
+        else:
+            self.save_module(checkpoint_path, epoch, optimizer, lr_scheduler, args, module_name=name, key_name=name, suffix=suffix)
+
+    def load(self, checkpoint_path, name="model"):
+        checkpoint = torch.load(checkpoint_path, map_location='cpu')
+        
+        # load a pretrained model
+        if name == "model":
+            self.load_state_dict(clean_state_dict(checkpoint[name]), strict=False)
+        # load a submodule of the model
+        else:
+            module = getattr(self, name) # raise Exception if not present
+            module.load_state_dict(clean_state_dict(checkpoint[name.split("_")[0]]), strict=False)
+
+    def load_resume(self, checkpoint_path, model_name="model", to_resume=["optimizer", "lr_scheduler", "epoch"], load_module=False):
+        if load_module:
+            if self.text_enc_tuning:
+                self.learnable_parameter_wrapper.load_state_dict(clean_state_dict(checkpoint[model_name]), strict=False)
+            elif self.prompt_learner:
+                self.prompt_learner.load_state_dict(clean_state_dict(checkpoint[model_name]), strict=False)
+            else:
+                raise Exception("No module to load.")
+        # load a pretrained model
+        else:
+            checkpoint = torch.load(checkpoint_path, map_location='cpu')
+            self.load_state_dict(clean_state_dict(checkpoint[model_name]), strict=False)
 
 @MODULE_BUILD_FUNCS.registe_with_name(module_name="groundingdinolocoop")
 def build_groundingdinolocoop(args):
@@ -729,8 +771,7 @@ def build_groundingdinolocoop(args):
         cls_loss_wrong = args.cls_loss_wrong,
 
         # tune bert output to have a baseline
-        text_enc_tuning = args.text_enc_tuning if hasattr(args, "text_enc_tuning") else None,
-        captions = args.captions
+        text_enc_tuning = args.text_enc_tuning if hasattr(args, "text_enc_tuning") else None
     )
 
     matcher = build_matcher(args)
@@ -738,6 +779,7 @@ def build_groundingdinolocoop(args):
     # prepare weight dict
     weight_dict = {'loss_ce': args.cls_loss_coef, 'loss_bbox': args.bbox_loss_coef}
     weight_dict['loss_giou'] = args.giou_loss_coef
+    weight_dict['loss_locoop'] = getattr(args, 'locoop_loss_coef', .25)
     clean_weight_dict_wo_dn = copy.deepcopy(weight_dict)
 
     
@@ -761,6 +803,7 @@ def build_groundingdinolocoop(args):
             'loss_ce': 1.0,
             'loss_bbox': 1.0 if not no_interm_box_loss else 0.0,
             'loss_giou': 1.0 if not no_interm_box_loss else 0.0,
+            'loss_locoop': 1.0,
         }
         try:
             interm_loss_coef = args.interm_loss_coef
@@ -771,12 +814,29 @@ def build_groundingdinolocoop(args):
 
     # losses = ['labels', 'boxes', 'cardinality']
     losses = ['labels', 'boxes']
+    if getattr(args, 'locoop_loss_coef', 0.0) > 0:
+        losses.append('locoop')
 
-    criterion = SetCriterion(matcher=matcher, weight_dict=weight_dict, focal_alpha=args.focal_alpha, focal_gamma=args.focal_gamma, losses=losses)
+    # LoCoOp parameters
+    # baseline present in locoop experiments
+    locoop_top_k = getattr(args, 'locoop_top_k', .2)
+    locoop_weight = getattr(args, 'locoop_weight', .25)
+
+    criterion = SetCriterion(
+        matcher=matcher, 
+        weight_dict=weight_dict, 
+        focal_alpha=args.focal_alpha, 
+        focal_gamma=args.focal_gamma, 
+        losses=losses, 
+        locoop_top_k=locoop_top_k,
+        locoop_weight=locoop_weight
+    )
     criterion.to(args.device)
 
-    postprocessors = {'bbox': PostProcess(num_select=args.num_select, text_encoder_type=args.text_encoder_type, nms_iou_threshold=args.nms_iou_threshold, args=args, anno_path=args.anno_path)}
+    postprocessors = {'bbox': PostProcess(num_select=args.num_select, text_encoder_type=args.text_encoder_type, nms_iou_threshold=args.nms_iou_threshold, anno_path=args.anno_path)}
 
+    # the positive map assignment is deferred here to use get_positive_map_mode
+    # TODO: change it to happen inside the PostProcess class, take care that not all models have it
     if args.anno_path is None:
         raise ValueError("anno_path must be provided for PostProcess initialization")
     coco = COCO(args.anno_path)
@@ -785,10 +845,44 @@ def build_groundingdinolocoop(args):
     cap_list = [[item['name'] for item in category_dict]]
     captions = [" . ".join(cl) + ' .' for cl in cap_list]
 
-    # match postprocessor config with model config
+    # TODO: check if removable match postprocessor config with model config
     postprocessors["bbox"].positive_map = get_positive_map_mode(model,cap_list, captions)
 
     return model, criterion, postprocessors
+
+from .transformer import CustomLoCoOpTransformer
+
+def build_transformer(args):
+    return CustomLoCoOpTransformer(
+        d_model=args.hidden_dim,
+        dropout=args.dropout,
+        nhead=args.nheads,
+        num_queries=args.num_queries,
+        dim_feedforward=args.dim_feedforward,
+        num_encoder_layers=args.enc_layers,
+        num_decoder_layers=args.dec_layers,
+        normalize_before=args.pre_norm,
+        return_intermediate_dec=True,
+        query_dim=args.query_dim,
+        activation=args.transformer_activation,
+        num_patterns=args.num_patterns,
+        num_feature_levels=args.num_feature_levels,
+        enc_n_points=args.enc_n_points,
+        dec_n_points=args.dec_n_points,
+        learnable_tgt_init=True,
+        # two stage
+        two_stage_type=args.two_stage_type,  # ['no', 'standard', 'early']
+        embed_init_tgt=args.embed_init_tgt,
+        use_text_enhancer=args.use_text_enhancer,
+        use_fusion_layer=args.use_fusion_layer,
+        use_checkpoint=args.use_checkpoint,
+        use_transformer_ckpt=args.use_transformer_ckpt,
+        use_text_cross_attention=args.use_text_cross_attention,
+        text_dropout=args.text_dropout,
+        fusion_dropout=args.fusion_dropout,
+        fusion_droppath=args.fusion_droppath,
+    )
+
 
 # TODO: add precision
 # TODO: add token position setup
@@ -988,13 +1082,18 @@ class LearnableParameterWrapper(nn.Module):
         else:
             self.is_initialized = False
 
-    def forward(self):
+    def forward(self, batch_size=1):
         if self.is_initialized:
-            return self.vectors
+            batch_size = batch_size if batch_size > 0 else 1
+            return self.get_parameters(batch_size)
         else:
             raise RuntimeError("LearnableVectorWrapper has not been initialized with a vector.")
 
     def init_parameters(self, vectors: torch.Tensor, train=True):
+        if self.is_initialized:
+            raise Exception("Parameters already initialized.")
+        if vectors.dim() > 3:
+            raise Exception("This implementation works with tensor having max 3 dimensions.")
         if vectors.dim() == 3:
             vectors = vectors[0]
         self.vectors = nn.Parameter(vectors)
@@ -1005,21 +1104,57 @@ class LearnableParameterWrapper(nn.Module):
     def get_parameters(self, batch_size):
         return self.vectors.expand(batch_size, -1, -1).contiguous()
 
+def entropy_select_topk(p, top_k, label, num_of_local_feature):
+    """Extract non-Top-K regions and calculate entropy.
+    
+    Args:
+        p: [num_local_features, num_classes] - class-level similarities 
+        top_k: number of top classes to exclude from regularization
+        label: [num_matched_boxes] - target class indices
+        num_of_local_feature: number of local features per box
+    """
+    label_repeat = label.repeat_interleave(num_of_local_feature)
+    p = F.softmax(p, dim=-1)
+    
+    # Determine actual top_k value based on input type and constraints
+    num_classes = p.shape[1]
+    if top_k >= 1:
+        # Fixed number: ensure we don't exceed num_classes-1 (leave at least 1 class for negative sampling)
+        actual_top_k = min(int(top_k), num_classes - 1)
+    elif top_k > 0:
+        # Percentage-based: convert fraction to absolute number, ensure at least 1 class selected
+        # Note: no need for additional min() since percentage will naturally be < num_classes
+        actual_top_k = max(1, int(num_classes * top_k))
+    else:
+        # Invalid top_k value (≤ 0): return zero loss to avoid errors
+        return torch.tensor(0.0, device=p.device)
+
+    pred_topk = torch.topk(p, k=actual_top_k, dim=1)[1]
+    contains_label = pred_topk.eq(label_repeat.unsqueeze(1)).any(dim=1)
+    selected_p = p[~contains_label]
+    if selected_p.shape[0] == 0:
+        return torch.tensor(0.0, device=p.device)
+    return -torch.mean(torch.sum(selected_p * torch.log(selected_p + 1e-5), 1))
+
 class SetCriterion(nn.Module):
-    def __init__(self, matcher, weight_dict, focal_alpha,focal_gamma, losses):
+    def __init__(self, matcher, weight_dict, focal_alpha, focal_gamma, losses, locoop_top_k=5, locoop_weight=0.1):
         """ Create the criterion.
         Parameters:
             matcher: module able to compute a matching between targets and proposals
             weight_dict: dict containing as key the names of the losses and as values their relative weight.
             losses: list of all the losses to be applied. See get_loss for list of available losses.
             focal_alpha: alpha in Focal Loss
+            locoop_top_k: top-k parameter for LoCoOp regularization
+            locoop_weight: weight for LoCoOp regularization term
         """
         super().__init__()
         self.matcher = matcher
         self.weight_dict = weight_dict
         self.losses = losses
         self.focal_alpha = focal_alpha
-        self.focal_gamma= focal_gamma
+        self.focal_gamma = focal_gamma
+        self.locoop_top_k = locoop_top_k
+        self.locoop_weight = locoop_weight
 
     @torch.no_grad()
     def loss_cardinality(self, outputs, targets, indices, num_boxes):
@@ -1101,6 +1236,143 @@ class SetCriterion(nn.Module):
         losses = {'loss_ce': loss}
         return losses
 
+    def loss_locoop(self, outputs, targets, indices, num_boxes):
+        """Compute LoCoOp regularization loss based on local features within bounding boxes."""
+        if 'mem_text_sim_levels' not in outputs or not outputs['mem_text_sim_levels']:
+            return {'loss_locoop': torch.tensor(0.0, device=next(iter(outputs.values())).device)}
+        
+        # Check if we have label_map_list (positive maps)
+        if 'label_map_list' not in outputs:
+            return {'loss_locoop': torch.tensor(0.0, device=next(iter(outputs.values())).device)}
+        
+        device = next(iter(outputs.values())).device
+        total_locoop_loss = torch.tensor(0.0, device=device)
+        
+        # Get matched boxes and their labels
+        idx = self._get_src_permutation_idx(indices)
+        if len(idx[0]) == 0:  # No matched boxes
+            return {'loss_locoop': total_locoop_loss}
+            
+        src_boxes = outputs['pred_boxes'][idx]  # matched boxes in cxcywh format
+        
+        # Get target labels for matched boxes
+        tgt_labels = []
+        for t, (_, i) in zip(targets, indices):
+            tgt_labels.extend(t['labels'][i].cpu().tolist())
+        tgt_labels = torch.tensor(tgt_labels, device=device) - 1  # adjust for 0-indexing
+        
+        # Get positive maps for converting token similarities to class similarities
+        label_map_list = outputs['label_map_list']
+        
+        # Process each feature level
+        sim_levels = outputs['mem_text_sim_levels']
+        mask_levels = outputs.get('mem_mask_levels', None)  # Get padding masks
+        spatial_shapes = outputs.get('mem_spatial_shapes', None)
+        
+        if spatial_shapes is None:
+            return {'loss_locoop': total_locoop_loss}
+        
+        # Group boxes by batch
+        batch_indices = idx[0]
+        locoop_losses = []
+        
+        # Get unique batch indices
+        unique_batches = torch.unique(batch_indices)
+        
+        for batch_idx in unique_batches:
+            batch_mask = batch_indices == batch_idx
+            batch_boxes = src_boxes[batch_mask]
+            batch_labels = tgt_labels[batch_mask]
+            
+            # Get positive maps for this batch
+            if batch_idx >= len(label_map_list):
+                continue
+            pos_maps = label_map_list[batch_idx].to(device)  # [num_classes, num_tokens]
+            
+            # Normalize positive maps (same as in PostProcess)
+            for label_ind in range(len(pos_maps)):
+                if pos_maps[label_ind].sum() != 0:
+                    pos_maps[label_ind] = pos_maps[label_ind] / pos_maps[label_ind].sum()
+            
+            # Use the first feature level for LoCoOp (can be extended to use multiple levels)
+            if len(sim_levels) > 0 and batch_idx < len(sim_levels[0]):
+                sim_level = sim_levels[0]  # Use first level
+                H, W = spatial_shapes[0].tolist()
+                sim_map = sim_level[batch_idx]  # [H, W, T]
+                
+                # Get padding mask for this level and batch
+                padding_mask = None
+                if mask_levels is not None and len(mask_levels) > 0 and batch_idx < len(mask_levels[0]):
+                    padding_mask = mask_levels[0][batch_idx]  # [H, W] - True for padded regions
+                
+                for box, label in zip(batch_boxes, batch_labels):
+                    # Convert box from cxcywh to pixel coordinates
+                    cx, cy, w, h = box
+                    x1 = max(0, int((cx - w/2) * W))
+                    y1 = max(0, int((cy - h/2) * H))
+                    x2 = min(W, int((cx + w/2) * W))
+                    y2 = min(H, int((cy + h/2) * H))
+                    
+                    if x2 <= x1 or y2 <= y1:
+                        continue
+                    
+                    # Extract local features within bounding box
+                    local_sim = sim_map[y1:y2, x1:x2, :]  # [box_h, box_w, T]
+                    
+                    # Apply padding mask to filter out padded regions
+                    if padding_mask is not None:
+                        local_mask = padding_mask[y1:y2, x1:x2]  # [box_h, box_w]
+                        # Only keep similarities from valid (non-padded) regions
+                        valid_positions = ~local_mask  # True for valid regions
+                        if not valid_positions.any():
+                            continue  # Skip if entire box region is padded
+                        
+                        # Flatten and filter valid positions
+                        local_sim_flat = local_sim.reshape(-1, local_sim.shape[-1])  # [num_local_features, T]
+                        valid_flat = valid_positions.reshape(-1)  # [num_local_features]
+                        local_sim_flat = local_sim_flat[valid_flat]  # Keep only valid features
+                    else:
+                        local_sim_flat = local_sim.reshape(-1, local_sim.shape[-1])  # [num_local_features, T]
+                    
+                    if local_sim_flat.shape[0] == 0:
+                        continue
+                    
+                    # Convert token-level similarities to class-level similarities
+                    # local_sim_flat: [num_local_features, max_text_len] (padded)
+                    # pos_maps: [num_classes, max_text_len] (padded)
+                    # Result: [num_local_features, num_classes]
+                    
+                    # Only use valid text tokens for similarity computation
+                    original_text_len = outputs.get('mem_original_text_len', local_sim_flat.shape[-1])
+                    if isinstance(original_text_len, torch.Tensor):
+                        original_text_len = original_text_len.item()
+                    
+                    # Slice to use only valid tokens (not padded ones)
+                    # slice not needed, since the pos_map is set to 1/cls_token_num just for the interested token, and 0 in the rest
+                    # it's probably the same result in both way, don't know which is more efficient
+                    local_sim_valid = local_sim_flat[:, :original_text_len]  # [num_local_features, original_text_len]
+                    pos_maps_valid = pos_maps[:, :original_text_len]  # [num_classes, original_text_len]
+                    
+                    local_class_sim = torch.mm(local_sim_valid, pos_maps_valid.T)
+                    
+                    # Apply LoCoOp regularization on class-level similarities
+                    num_local_features = local_class_sim.shape[0]
+                    label_tensor = label.unsqueeze(0)
+                    
+                    #locoop_loss = entropy_select_topk(
+                    locoop_loss = - entropy_select_topk(
+                        local_class_sim, 
+                        self.locoop_top_k, 
+                        label_tensor, 
+                        num_local_features
+                    )
+                    locoop_losses.append(locoop_loss)
+        
+        if locoop_losses:
+            #total_locoop_loss = torch.stack(locoop_losses).sum() / num_boxes * self.locoop_weight # skipped boxes contribute to the mean ??
+            total_locoop_loss = torch.stack(locoop_losses).mean() * self.locoop_weight
+        
+        return {'loss_locoop': total_locoop_loss}
 
     def _get_src_permutation_idx(self, indices):
         # permute predictions following indices
@@ -1119,6 +1391,7 @@ class SetCriterion(nn.Module):
             'labels': self.token_sigmoid_binary_focal_loss,
             'cardinality': self.loss_cardinality,
             'boxes': self.loss_boxes,
+            'locoop': self.loss_locoop,
         }
         assert loss in loss_map, f'do you really want to compute {loss} loss?'
         return loss_map[loss](outputs, targets, indices, num_boxes, **kwargs)
@@ -1170,6 +1443,8 @@ class SetCriterion(nn.Module):
             tgt_ids[i]=tgt_ids[i][indices[i][1]] # now tgt_ids contains the labels of the targets that were matched to predictions
             one_hot[i,indices[i][0]] = label_map_list[i][tgt_ids[i]].to(torch.long) # matched preditions (indices[i][0]) are set to the labels of the targets (tgt_ids[i]) positive map
         outputs['one_hot'] = one_hot
+        # Pass label_map_list for LoCoOp regularization
+        outputs['label_map_list'] = label_map_list
         if return_indices:
             indices0_copy = indices
             indices_list = []
@@ -1209,6 +1484,17 @@ class SetCriterion(nn.Module):
                     one_hot_aux[i,indices[i][0]] = label_map_list[i][tgt_ids[i]].to(torch.long)
                 aux_outputs['one_hot'] = one_hot_aux
                 aux_outputs['text_mask'] = outputs['text_mask']
+                # Pass similarity data for LoCoOp
+                if 'mem_text_sim_levels' in outputs:
+                    aux_outputs['mem_text_sim_levels'] = outputs['mem_text_sim_levels']
+                if 'mem_spatial_shapes' in outputs:
+                    aux_outputs['mem_spatial_shapes'] = outputs['mem_spatial_shapes']
+                if 'mem_mask_levels' in outputs:
+                    aux_outputs['mem_mask_levels'] = outputs['mem_mask_levels']
+                if 'mem_original_text_len' in outputs:
+                    aux_outputs['mem_original_text_len'] = outputs['mem_original_text_len']
+                # Pass label_map_list for LoCoOp
+                aux_outputs['label_map_list'] = label_map_list
                 if return_indices:
                     indices_list.append(indices)
                 for loss in self.losses:
@@ -1239,6 +1525,17 @@ class SetCriterion(nn.Module):
                 one_hot_aux[i,indices[i][0]] = label_map_list[i][tgt_ids[i]].to(torch.long)
             interm_outputs['one_hot'] = one_hot_aux
             interm_outputs['text_mask'] = outputs['text_mask']
+            # Pass similarity data for LoCoOp
+            if 'mem_text_sim_levels' in outputs:
+                interm_outputs['mem_text_sim_levels'] = outputs['mem_text_sim_levels']
+            if 'mem_spatial_shapes' in outputs:
+                interm_outputs['mem_spatial_shapes'] = outputs['mem_spatial_shapes']
+            if 'mem_mask_levels' in outputs:
+                interm_outputs['mem_mask_levels'] = outputs['mem_mask_levels']
+            if 'mem_original_text_len' in outputs:
+                interm_outputs['mem_original_text_len'] = outputs['mem_original_text_len']
+            # Pass label_map_list for LoCoOp
+            interm_outputs['label_map_list'] = label_map_list
             if return_indices:
                 indices_list.append(indices)
             for loss in self.losses:
@@ -1257,7 +1554,7 @@ class SetCriterion(nn.Module):
 class PostProcess(nn.Module):
     """ This module converts the model's output into the format expected by the coco api"""
     #def __init__(self, num_select=100, coco_api=None, text_encoder_type='text_encoder_type', nms_iou_threshold=-1,args=None) -> None:
-    def __init__(self, num_select=100, text_encoder_type='text_encoder_type', nms_iou_threshold=-1, args=None, anno_path=None) -> None:
+    def __init__(self, num_select=100, text_encoder_type='text_encoder_type', nms_iou_threshold=-1, anno_path=None) -> None:
         super().__init__()
         self.num_select = num_select
         self.tokenizer = get_tokenlizer.get_tokenlizer(text_encoder_type)
@@ -1286,14 +1583,14 @@ class PostProcess(nn.Module):
         self.positive_map = pos_map 
         """
 
-        # used for roboflow class mapping (ignore 0)
+        """ # used for roboflow class mapping (ignore 0)
         new_pos_map = torch.zeros((pos_map.shape[0]+1, 256))
         for i in range(pos_map.shape[0]):
             new_pos_map[i+1] = pos_map[i] # XXX: leave 0 to 0 class, ignoring it (?)
-        
-        #self.positive_map = new_pos_map
+        self.positive_map = new_pos_map
+         """
         self.positive_map = pos_map
-        self.nms_iou_threshold=nms_iou_threshold
+        self.nms_iou_threshold = nms_iou_threshold
 
     @torch.no_grad()
     def forward(self, outputs, target_sizes, not_to_xyxy=False, test=False):
@@ -1314,13 +1611,13 @@ class PostProcess(nn.Module):
             if pos_maps[label_ind].sum() != 0:
                 pos_maps[label_ind]=pos_maps[label_ind]/pos_maps[label_ind].sum()
 
-        prob_to_label = prob_to_token @ pos_maps.T
+        prob_to_label = prob_to_token @ pos_maps.T # bs, 900, n_lab ??
 
         assert len(out_logits) == len(target_sizes)
         assert target_sizes.shape[1] == 2
 
         prob = prob_to_label
-        topk_values, topk_indexes = torch.topk(prob.view(prob.shape[0], -1), min(num_select, prob.shape[1]), dim=1)
+        topk_values, topk_indexes = torch.topk(prob.view(prob.shape[0], -1), min(num_select, prob.shape[1]), dim=1) #min(num_select, prob.shape[1]*prob.shape[2])
         scores = topk_values
         topk_boxes = torch.div(topk_indexes, prob.shape[2], rounding_mode='trunc')
         labels = topk_indexes % prob.shape[2]
@@ -1347,7 +1644,7 @@ class PostProcess(nn.Module):
             results = [{'scores': s, 'labels': l, 'boxes': b} for s, l, b in zip(scores, labels, boxes)]
 
         # TODO: isn't this making useless the nms?
-        results = [{'scores': s, 'labels': l, 'boxes': b} for s, l, b in zip(scores, labels, boxes)]
+        results = [{'scores': s, 'labels': l+1, 'boxes': b} for s, l, b in zip(scores, labels, boxes)]
         return results
 
 # tokenized, label_list, cap_list, caption

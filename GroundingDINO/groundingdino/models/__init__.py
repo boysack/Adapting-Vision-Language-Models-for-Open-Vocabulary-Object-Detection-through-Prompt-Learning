@@ -9,6 +9,7 @@ from .GroundingDINO import build_groundingdino
 
 # [ADDED]
 from .GroundingDINO import build_groundingdinocoop
+from .GroundingDINO import build_groundingdinolocoop
 
 def build_model(args):
     # we use register to maintain models from catdet6 on.

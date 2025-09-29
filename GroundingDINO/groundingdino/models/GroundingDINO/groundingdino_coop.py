@@ -51,6 +51,8 @@ from .bertwarper import (
 from .transformer import build_transformer
 from .utils import MLP, ContrastiveEmbed, sigmoid_focal_loss
 
+import os
+
 PROMPT_LEARNER_LEVEL_DICT = ["after_text", "before_text"]
 
 class GroundingDINOCoOp(nn.Module):
@@ -166,11 +168,14 @@ class GroundingDINOCoOp(nn.Module):
         self.text_enc_tuning = text_enc_tuning
         self.prompt_learner = None
         self.learnable_parameter_wrapper = None
+        self.to_load = None
 
         if self.text_enc_tuning == True:
             self.learnable_parameter_wrapper = LearnableParameterWrapper()
+            self.to_load = self.learnable_parameter_wrapper
         else:
             self.prompt_learner = PromptLearner(n_ctx, ctx_dim, prompt_learner_level, ctx_init, self.tokenizer, self.bert.embeddings, csc=csc, n_cls=n_cls, initialize_from_unused=initialize_from_unused)
+            self.to_load = self.prompt_learner
 
         # prepare input projection layers
         if num_feature_levels > 1:
@@ -375,6 +380,8 @@ class GroundingDINOCoOp(nn.Module):
             ]
         )
         out = {"pred_logits": outputs_class[-1], "pred_boxes": outputs_coord_list[-1]}
+
+        # TODO: locoop -> OOD-regularization has to be applied to calculate the loss
 
         # from Open-GroundinDINO
 
@@ -665,32 +672,40 @@ class GroundingDINOCoOp(nn.Module):
 
         tokenized = self.tokenizer(captions, padding="longest", return_tensors="pt")
         return tokenized, label_list, cap_list, captions
+    
+    def save_module(self, checkpoint_path, epoch, optimizer, lr_scheduler, args, module_name, key_name=None, suffix=None):
+        if key_name is None:
+            key_name = module_name
+        prompt_chk = {
+            key_name: getattr(self, module_name).state_dict(),
+            'epoch': epoch,
+            'optimizer': optimizer.state_dict() if optimizer else None,
+            'lr_scheduler': lr_scheduler.state_dict() if optimizer else None,
+            'args': args,
+        }
+        torch.save(prompt_chk, checkpoint_path)
 
     def save(self, output_dir, epoch, optimizer, lr_scheduler, args, name="model", suffix=None):
         if suffix:
-            checkpoint_path = output_dir / f'{name}_checkpoint_{suffix}.pth'
+            checkpoint_path = os.path.join(output_dir, f'{name.split("_")[0]}_checkpoint_{suffix}.pth')
         else:
-            checkpoint_path = output_dir / f'{name}_checkpoint{epoch:04}.pth'
-        prompt_ckpt = {
-            name: self.prompt_learner.state_dict() if self.prompt_learner else self.learnable_parameter_wrapper.state_dict(),
-            'epoch': epoch,
-            'optimizer': optimizer.state_dict(),
-            'lr_scheduler': lr_scheduler.state_dict(),
-            'args': args,
-        }
-        torch.save(prompt_ckpt, checkpoint_path)
+            checkpoint_path = os.path.join(output_dir, f'{name.split("_")[0]}_checkpoint{epoch:04}.pth')
+        if name == "model":
+            self.save_module(checkpoint_path, epoch, optimizer, lr_scheduler, args, module_name='self', key_name=name, suffix=suffix)
+        else:
+            self.save_module(checkpoint_path, epoch, optimizer, lr_scheduler, args, module_name=name, key_name=name, suffix=suffix)
 
-    def load(self, checkpoint_path, name="model", load_module=False):
+    def load(self, checkpoint_path, name="model"):
         checkpoint = torch.load(checkpoint_path, map_location='cpu')
         
-        # load a submodule of the model
-        if load_module:
-            module = getattr(self, name) # raise Exception if not present 
-            module.load_state_dict(clean_state_dict(checkpoint[name]), strict=False)
         # load a pretrained model
-        else:
+        if name == "model":
             self.load_state_dict(clean_state_dict(checkpoint[name]), strict=False)
-        
+        # load a submodule of the model
+        else:
+            module = getattr(self, name) # raise Exception if not present
+            module.load_state_dict(clean_state_dict(checkpoint[name.split("_")[0]]), strict=False)
+
     def load_resume(self, checkpoint_path, model_name="model", to_resume=["optimizer", "lr_scheduler", "epoch"], load_module=False):
         if load_module:
             if self.text_enc_tuning:
@@ -790,7 +805,13 @@ def build_groundingdinocoop(args):
     # losses = ['labels', 'boxes', 'cardinality']
     losses = ['labels', 'boxes']
 
-    criterion = SetCriterion(matcher=matcher, weight_dict=weight_dict, focal_alpha=args.focal_alpha, focal_gamma=args.focal_gamma, losses=losses)
+    criterion = SetCriterion(
+        matcher=matcher, 
+        weight_dict=weight_dict, 
+        focal_alpha=args.focal_alpha, 
+        focal_gamma=args.focal_gamma, 
+        losses=losses, 
+    )
     criterion.to(args.device)
 
     postprocessors = {'bbox': PostProcess(num_select=args.num_select, text_encoder_type=args.text_encoder_type, nms_iou_threshold=args.nms_iou_threshold, anno_path=args.anno_path)}
@@ -1044,7 +1065,7 @@ class SetCriterion(nn.Module):
         self.weight_dict = weight_dict
         self.losses = losses
         self.focal_alpha = focal_alpha
-        self.focal_gamma= focal_gamma
+        self.focal_gamma = focal_gamma
 
     @torch.no_grad()
     def loss_cardinality(self, outputs, targets, indices, num_boxes):
@@ -1157,6 +1178,8 @@ class SetCriterion(nn.Module):
             
              return_indices: used for vis. if True, the layer0-5 indices will be returned as well.
         """
+        # TODO: locoop -> apply here OOD-regularization
+
         device=next(iter(outputs.values())).device
         one_hot = torch.zeros(outputs['pred_logits'].size(),dtype=torch.int64) # torch.Size([bs, 900, 256])
         token = outputs['token'] 

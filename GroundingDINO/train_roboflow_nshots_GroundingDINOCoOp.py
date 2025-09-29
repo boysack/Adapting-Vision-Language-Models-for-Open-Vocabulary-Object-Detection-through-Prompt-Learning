@@ -27,7 +27,7 @@ import util.misc as utils
 
 import datasets
 from datasets import build_dataset, get_coco_api_from_dataset
-from datasets.coco import build
+from datasets.coco import build, remove_first_category
 from engine import evaluate#, train_one_epoch
 
 from groundingdino.util.utils import clean_state_dict
@@ -264,6 +264,16 @@ def train(args, dataset, cfg=None, experiment_name=None):
 
     device = torch.device(args.device)
 
+    logger.debug("build dataset ... ...")
+    logger.debug("creating nshots annotations ... ...")
+
+    # create nshots ready ann file and save selected_imgs for reproducibility
+    selected_imgs_cls_cnt = create_nshots_coco_anns(os.path.join(args.dataset_path, "train"), cfg.shots)
+    selected_imgs_cls_cnt_path = os.path.join(args.output_dir, "selected_imgs_cls_cnt.json")
+    with open(selected_imgs_cls_cnt_path, "w") as f:
+        json.dump(selected_imgs_cls_cnt, f)
+    logger.info(f"selected nshots image ids saved at {selected_imgs_cls_cnt_path}")
+
     # moved from below since we need n_cls now
     datasetinfo_train = {
         "root": os.path.join(args.dataset_path, "train"), 
@@ -274,7 +284,7 @@ def train(args, dataset, cfg=None, experiment_name=None):
     logger.info(f"image_set used (it influences the augmentation): {image_set}")
     dataset_train = build(image_set=image_set, args=args, datasetinfo=datasetinfo_train)
     #dataset_train = build(image_set=image_set, args=args, datasetinfo=datasetinfo_train)
-    args.n_cls = len(dataset_train.coco.dataset["categories"])-1 #ignore one category
+    args.n_cls = len(dataset_train.coco.dataset["categories"])
 
     # used in train_one_epoch
     coco = COCO(datasetinfo_train["anno"])
@@ -322,16 +332,6 @@ def train(args, dataset, cfg=None, experiment_name=None):
     logger.info("params after freezing:\n"+json.dumps({n: p.numel() for n, p in model.named_parameters() if p.requires_grad}, indent=2))
 
     optimizer = torch.optim.AdamW(param_dicts, lr=args.lr, weight_decay=args.weight_decay)
-
-    logger.debug("build dataset ... ...")
-    logger.debug("creating nshots annotations ... ...")
-
-    # create nshots ready ann file and save selected_imgs for reproducibility
-    selected_imgs_cls_cnt = create_nshots_coco_anns(os.path.join(args.dataset_path, "train"), cfg.shots)
-    selected_imgs_cls_cnt_path = os.path.join(args.output_dir, "selected_imgs_cls_cnt.json")
-    with open(selected_imgs_cls_cnt_path, "w") as f:
-        json.dump(selected_imgs_cls_cnt, f)
-    logger.info(f"selected nshots image ids saved at {selected_imgs_cls_cnt_path}")
 
     # build train and validation dataset
     # moved up
@@ -397,8 +397,7 @@ def train(args, dataset, cfg=None, experiment_name=None):
             lr_scheduler.load_state_dict(checkpoint['lr_scheduler'])
             args.start_epoch = checkpoint['epoch'] + 1
 
-    base_ds = get_coco_api_from_dataset(dataset_val)
-    base_ds.dataset["categories"].pop(0) # remove first category (not meaningful)
+    base_ds = get_coco_api_from_dataset(dataset_val) # first category removed in build
 
     if args.eval: # always
     #if False:
@@ -436,8 +435,9 @@ def train(args, dataset, cfg=None, experiment_name=None):
         
         # eval and checkpoint saving
         if epoch % cfg.eval_log_step == 0:
+            name = 'learnable_parameter_wrapper' if cfg.get("text_enc_tuning", False) else 'prompt_learner'
             if args.output_dir:
-                model.save(output_dir, epoch, optimizer, lr_scheduler, args)
+                model.save(output_dir, epoch, optimizer, lr_scheduler, args, name=name)
 
             test_stats, coco_evaluator = evaluate(
                 model, criterion, postprocessors, data_loader_val, base_ds, device, args.output_dir,
@@ -446,7 +446,7 @@ def train(args, dataset, cfg=None, experiment_name=None):
             map_regular = test_stats['coco_eval_bbox'][0] # AP?
             _isbest = best_map_holder.update(map_regular, epoch, is_ema=False)
             if _isbest:
-                model.save(output_dir, epoch, optimizer, lr_scheduler, args, suffix="best")
+                model.save(output_dir, epoch, optimizer, lr_scheduler, args, name=name, suffix="best")
             log_stats = {
                 **{f'train_{k}': v for k, v in train_stats.items()},
                 **{f'test_{k}': v for k, v in test_stats.items()},

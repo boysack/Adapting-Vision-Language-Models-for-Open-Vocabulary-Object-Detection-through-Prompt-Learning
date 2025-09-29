@@ -172,9 +172,9 @@ dn_scalar = 100
 #lr = 0.02
 #lr = 0.01
 #lr = 0.005
-#lr = 0.002     # coop lr (BEST)
+lr = 0.002     # coop lr (BEST)
 #lr = 0.0001    # base learning rate
-lr = 0.00001  # text encoder tuning lr
+#lr = 0.00001  # text encoder tuning lr
 
 shots = 4
 

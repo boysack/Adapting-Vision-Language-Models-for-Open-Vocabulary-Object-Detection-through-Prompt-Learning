@@ -48,10 +48,11 @@ def load_model(args, checkpoint_paths = [], checkpoint_names = [], device: str =
     model, _, postprocessors = build_model(args)
     for chk_path, chk_name in zip(checkpoint_paths, checkpoint_names):
         chk = torch.load(chk_path, map_location="cpu")
+        print(chk.keys())
         if chk_name == "model":
             model.load_state_dict(clean_state_dict(chk[chk_name]), strict=False)
         else:
-            getattr(model, chk_name).load_state_dict(chk[chk_name], strict=False)
+            model.to_load.load_state_dict(chk[chk_name], strict=False)
     model.eval()
     model.to(device)
     return model, postprocessors
@@ -83,10 +84,14 @@ def evaluation_loop(args, datasets_base_folder, dataset_folder_name, output_base
     # BUILD MODEL
     checkpoint_paths = [args.checkpoint_path]
     checkpoint_names = ["model"]
-    if args.prompt_checkpoint_name:
+
+    if getattr(cfg, "text_enc_tuning", False):
+        checkpoint_names.append("learnable_parameter_wrapper")
+        checkpoint_paths.append(os.path.join(output_base_folder, dataset_folder_name, args.experiment_name, "learnable_checkpoint_best.pth"))
+    elif args.prompt_checkpoint_name:
         checkpoint_paths.append(os.path.join(output_base_folder, dataset_folder_name, args.experiment_name, args.prompt_checkpoint_name))
         checkpoint_names.append("prompt_learner")
-    
+
     cfg.anno_path = os.path.join(datasets_base_folder, dataset_folder_name, split, "_annotations.coco.json")
     model, postprocessor = load_model(cfg, checkpoint_paths, checkpoint_names, device=args.device)
     postprocessor = postprocessor["bbox"]

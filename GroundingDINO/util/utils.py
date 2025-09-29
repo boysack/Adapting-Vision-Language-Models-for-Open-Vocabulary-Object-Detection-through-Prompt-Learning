@@ -399,7 +399,8 @@ class BestMetricSingle():
     def __init__(self, init_res=0.0, better='large') -> None:
         self.init_res = init_res
         self.best_res = init_res
-        self.best_ep = -1
+        #self.best_ep = -1
+        self.best_ep = -2 # to manage the -1 in AP => put at least the first checkpoint as best
 
         self.better = better
         assert better in ['large', 'small']
@@ -432,6 +433,7 @@ class BestMetricSingle():
 
 class BestMetricHolder():
     def __init__(self, init_res=0.0, better='large', use_ema=False) -> None:
+        print("BEST INSTANCIATED")
         self.best_all = BestMetricSingle(init_res, better)
         self.use_ema = use_ema
         if use_ema:

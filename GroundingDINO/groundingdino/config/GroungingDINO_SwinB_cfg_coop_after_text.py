@@ -178,11 +178,11 @@ lr = 0.002     # coop lr (BEST)
 shots = 4
 
 #n_ctx = 16
-n_ctx = 8
-#n_ctx = 4
+#n_ctx = 8
+n_ctx = 4
 #n_ctx = 1
 ctx_init = ""
-csc = False
+csc = True
 prompt_learner_level = "after_text"
 initialize_from_unused = True
 
