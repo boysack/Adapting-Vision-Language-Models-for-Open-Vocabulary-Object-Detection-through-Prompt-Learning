@@ -202,3 +202,4 @@ old
 .vscode
 wandb
 nohup.out
+.DS_Store
