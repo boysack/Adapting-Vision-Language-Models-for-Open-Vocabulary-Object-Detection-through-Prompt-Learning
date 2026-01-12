@@ -39,7 +39,7 @@ pip install -r requirements.txt
 While for GroundingDINO, follow the instruction in the [official repository](https://github.com/IDEA-Research/GroundingDINO) to install all the needed packages in order to make it work.
 
 ### 2. Training
-To run the few-shot training with prompt learning, 
+To run the few-shot training with prompt learning:
 - create a `roboflow_datasets_info.json` file (see [Guides](#guides) section) in order to download the used datasets ([Roboflow 20VL-FSOD](https://universe.roboflow.com/rf20-vl-fsod)).
 - create your own configuration in `GroundingDINO/groundingdino/config` from `GroungingDINO_SwinB_cfg_coop_after_text.py`.
 
