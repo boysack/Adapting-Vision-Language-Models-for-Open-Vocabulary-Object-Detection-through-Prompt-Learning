@@ -203,3 +203,8 @@ old
 wandb
 nohup.out
 .DS_Store
+
+# Model weights and experiment outputs
+/weights/
+/results/
+/locoop_visualization*/
