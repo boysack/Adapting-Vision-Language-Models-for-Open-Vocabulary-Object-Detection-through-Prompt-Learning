@@ -43,7 +43,7 @@ def create_nshots_coco_anns(annotation_folder, nshots, overwrite=False):
     for ann in orig_ann["annotations"]:
         img_cls[img_to_idx[ann["image_id"]], cls_to_idx[ann["category_id"]]] += 1
     
-    from pulp import LpProblem, LpVariable, LpMinimize, lpSum, LpBinary, PULP_CBC_CMD
+    from pulp import LpProblem, LpVariable, LpMinimize, lpSum, LpBinary, LpStatus, PULP_CBC_CMD
     # Create the LP problem
     prob = LpProblem("AnnotationSelection", LpMinimize)
 
@@ -57,7 +57,15 @@ def create_nshots_coco_anns(annotation_folder, nshots, overwrite=False):
     for j in range(num_classes):
         prob += lpSum(img_cls[i][j] * x[i] for i in range(num_images)) >= nshots, f"class_{j}_coverage"
 
+    # without enough annotations the problem has no solution, and no image would be selected
+    totals = img_cls.sum(dim=0)
+    too_few = {cat["name"]: int(totals[i]) for i, cat in enumerate(orig_ann["categories"]) if totals[i] < nshots}
+    if too_few:
+        raise ValueError(f"Cannot select {nshots} shots from {orig_ann_path}: these classes have fewer annotations: {too_few}")
+
     prob.solve(PULP_CBC_CMD(msg=False))
+    if LpStatus[prob.status] != "Optimal":
+        raise RuntimeError(f"Image selection failed for {orig_ann_path}: solver status {LpStatus[prob.status]}")
 
     # prepare selected indices and images and return them
     selected_idxs = [i for i in range(num_images) if x[i].value() == 1]

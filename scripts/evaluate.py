@@ -9,6 +9,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
+from ovd_prompt.checkpoints import load_checkpoint
 from ovd_prompt.models import build_model
 import ovd_prompt.third_party.open_groundingdino.datasets.transforms as T
 from ovd_prompt.third_party.open_groundingdino.datasets.coco import build as build_coco
@@ -48,7 +49,7 @@ def load_model(args, checkpoint_paths = [], checkpoint_names = [], device: str =
     args.device = device
     model, _, postprocessors = build_model(args)
     for chk_path, chk_name in zip(checkpoint_paths, checkpoint_names):
-        chk = torch.load(chk_path, map_location="cpu")
+        chk = load_checkpoint(chk_path)
         print(chk.keys())
         if chk_name == "model":
             model.load_state_dict(clean_state_dict(chk[chk_name]), strict=False)

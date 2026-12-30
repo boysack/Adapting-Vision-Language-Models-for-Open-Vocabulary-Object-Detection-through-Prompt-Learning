@@ -16,6 +16,7 @@ import torch
 from torch.optim.lr_scheduler import SequentialLR
 from torch.utils.data import DataLoader, DistributedSampler
 
+from ovd_prompt.checkpoints import load_checkpoint
 from ovd_prompt.data.nshot import create_nshots_coco_anns
 from ovd_prompt.data.roboflow import download_many, get_dataset_key
 from ovd_prompt.models import build_model
@@ -295,7 +296,7 @@ def train(args, dataset, cfg=None, experiment_name=None):
 
     # load pretrained model
     if args.frozen_weights is not None:
-        checkpoint = torch.load(args.frozen_weights, map_location='cpu')
+        checkpoint = load_checkpoint(args.frozen_weights)
         model_without_ddp.load_state_dict(clean_state_dict(checkpoint['model']), strict=False)
     
     model_without_ddp.init_modules(captions)
@@ -377,7 +378,7 @@ def train(args, dataset, cfg=None, experiment_name=None):
             checkpoint = torch.hub.load_state_dict_from_url(
                 args.resume_path, map_location='cpu', check_hash=True)
         else:
-            checkpoint = torch.load(args.resume_path, map_location='cpu')
+            checkpoint = load_checkpoint(args.resume_path)
         # TODO: maybe save with "model" as key? for now hardcoded
         model_without_ddp.prompt_learner.load_state_dict(clean_state_dict(checkpoint['prompt_learner']), strict=False)
         #model_without_ddp.load_state_dict(clean_state_dict(checkpoint['model']),strict=False)

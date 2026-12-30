@@ -8,11 +8,12 @@ version = "0.1.0"
 description = "Few-shot prompt learning (CoOp, LoCoOp) for open-vocabulary object detection with GroundingDINO"
 readme = "README.md"
 requires-python = ">=3.10"
+# The exact versions the code was tested with are in constraints.txt.
 # GroundingDINO is installed separately, see README.md: its build needs torch to be present.
 dependencies = [
-    "torch",
+    "torch>=2.5",
     "torchvision",
-    "transformers",
+    "transformers>=4.46,<5",  # GroundingDINO does not work with transformers 5
     "addict",
     "yapf",
     "numpy",
@@ -25,7 +26,7 @@ dependencies = [
     "termcolor",
     "colorlog",
     "tabulate",
-    "pulp",
+    "pulp>=2.9,<4",  # pulp 4 removed PULP_CBC_CMD
     "roboflow",
     "wandb",
 ]

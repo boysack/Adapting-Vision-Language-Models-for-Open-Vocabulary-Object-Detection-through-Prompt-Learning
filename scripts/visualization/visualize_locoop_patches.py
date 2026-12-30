@@ -13,6 +13,7 @@ import cv2
 
 
 import groundingdino.datasets.transforms as T
+from ovd_prompt.checkpoints import load_checkpoint
 from ovd_prompt.models import build_model
 from groundingdino.util import box_ops
 from groundingdino.util.slconfig import SLConfig
@@ -77,7 +78,7 @@ def load_model(model_config_path, model_checkpoint_path, cpu_only=False):
     args = SLConfig.fromfile(model_config_path)
     args.device = "cuda" if not cpu_only else "cpu"
     model = build_model(args)
-    checkpoint = torch.load(model_checkpoint_path, map_location="cpu")
+    checkpoint = load_checkpoint(model_checkpoint_path)
     load_res = model.load_state_dict(clean_state_dict(checkpoint["model"]), strict=False)
     print(f"Model loading result: {load_res}")
     model.eval()

@@ -159,6 +159,12 @@ def save_metrics_csv_many(datasets_info, base_folder, coco_evals, args, split="v
             )
         )
     
+    # average over the datasets, skipping the undefined (nan) values
+    avg = pd.DataFrame([list(coco_eval.values())[:6] for coco_eval in coco_evals.values()], dtype=float).mean()
+    with open(os.path.join(base_folder, split, mtr_name), "a") as f:
+        f.write("average,"+",".join(f"{x:.2f}" for x in avg)+"\n")
+    print(f"Average AP over {len(coco_evals)} dataset(s): {avg[0]:.2f}")
+
     per_class_df = pd.concat(dfs)
     per_class_df = per_class_df.groupby(per_class_df.index, sort=False).mean()
     # TODO: is not synced with _mtr (for now ok) => will get the same number of mtr_name, regardless the fact that maybe another "_cls"+mtr_name with that number is already saved in the folder

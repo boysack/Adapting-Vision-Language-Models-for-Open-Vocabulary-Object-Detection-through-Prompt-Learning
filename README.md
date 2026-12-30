@@ -1,7 +1,7 @@
 # Few-Shot Prompt Learning for Open-Vocabulary Object Detection
 
 [![Python](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/)
-[![PyTorch](https://img.shields.io/badge/PyTorch-2.0+-ee4c2c.svg)](https://pytorch.org/)
+[![PyTorch](https://img.shields.io/badge/PyTorch-2.5+-ee4c2c.svg)](https://pytorch.org/)
 [![WandB](https://img.shields.io/badge/Weights%20%26%20Biases-FFBE00?logo=WeightsAndBiases&logoColor=white)](https://wandb.ai/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
@@ -49,16 +49,24 @@ GroundingDINO itself is not copied here. It is installed from a fixed commit of 
 Run all commands from the root of the repository.
 
 ### 1. Installation
-Install [PyTorch](https://pytorch.org/get-started/locally/) for your CUDA version first, because GroundingDINO needs it to build. Then:
+Use Python 3.10 to 3.12. Install [PyTorch 2.7.0](https://pytorch.org/get-started/previous-versions/) for your CUDA version first, because GroundingDINO needs it to build. For example, for CUDA 12.6:
+
+```bash
+pip install torch==2.7.0 torchvision==0.22.0 --index-url https://download.pytorch.org/whl/cu126
+```
+
+Then:
 
 ```bash
 git clone https://github.com/boysack/Adapting-Vision-Language-Models-for-Open-Vocabulary-Object-Detection-through-Prompt-Learning.git
 cd Adapting-Vision-Language-Models-for-Open-Vocabulary-Object-Detection-through-Prompt-Learning
 
-pip install setuptools wheel
-pip install --no-build-isolation git+https://github.com/IDEA-Research/GroundingDINO.git@856dde20aee659246248e20734ef9ba5214f5e44
-pip install -e .
+pip install -c constraints.txt setuptools wheel
+pip install -c constraints.txt --no-build-isolation git+https://github.com/IDEA-Research/GroundingDINO.git@856dde20aee659246248e20734ef9ba5214f5e44
+pip install -c constraints.txt -e .
 ```
+
+[`constraints.txt`](constraints.txt) lists the exact versions the code was tested with. Newer major versions of some packages, such as `transformers` 5, do not work.
 
 If the GroundingDINO build fails, see the instructions in its official repository.
 
@@ -75,10 +83,13 @@ Add your Roboflow API key to `roboflow_datasets_info.json` (see [Guides](#guides
 ```bash
 python scripts/train.py \
   --config_file configs/coop/after_text.py \
+  --make_runs_comparable \
   --save_results \
   --save_log \
   --wandb_log
 ```
+
+`--make_runs_comparable` sets the random seed (`--seed`, 42 by default); without it every run is different. `--wandb_log` needs a Weights & Biases account and can be left out.
 
 Results are saved in `results/<dataset>/<experiment name>/`. The experiment name is printed when training starts. The available experiments are listed in [`configs/README.md`](configs/README.md).
 
@@ -99,6 +110,8 @@ python scripts/evaluate.py \
   -p weights/groundingdino_swinb_cogcoor.pth \
   -e groundingdino-swin_B-0
 ```
+
+The metrics of each dataset, and their average, are saved in `results/valid/_mtr-<experiment name>.csv`.
 
 ## 📊 Results
 

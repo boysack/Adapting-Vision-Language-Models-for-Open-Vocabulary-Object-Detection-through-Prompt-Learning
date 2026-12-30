@@ -25,6 +25,7 @@ from torch import nn
 from torchvision.ops.boxes import nms
 from transformers import AutoTokenizer, BertModel, BertTokenizer, RobertaModel, RobertaTokenizerFast
 
+from ovd_prompt.checkpoints import load_checkpoint
 from ovd_prompt.third_party.open_groundingdino.matcher import build_matcher
 from groundingdino.util import box_ops, get_tokenlizer
 from groundingdino.util.misc import (
@@ -705,7 +706,7 @@ class GroundingDINOLoCoOp(nn.Module):
             self.save_module(checkpoint_path, epoch, optimizer, lr_scheduler, args, module_name=name, key_name=name, suffix=suffix)
 
     def load(self, checkpoint_path, name="model"):
-        checkpoint = torch.load(checkpoint_path, map_location='cpu')
+        checkpoint = load_checkpoint(checkpoint_path)
         
         # load a pretrained model
         if name == "model":
@@ -725,7 +726,7 @@ class GroundingDINOLoCoOp(nn.Module):
                 raise Exception("No module to load.")
         # load a pretrained model
         else:
-            checkpoint = torch.load(checkpoint_path, map_location='cpu')
+            checkpoint = load_checkpoint(checkpoint_path)
             self.load_state_dict(clean_state_dict(checkpoint[model_name]), strict=False)
 
 @MODULE_BUILD_FUNCS.registe_with_name(module_name="groundingdinolocoop")

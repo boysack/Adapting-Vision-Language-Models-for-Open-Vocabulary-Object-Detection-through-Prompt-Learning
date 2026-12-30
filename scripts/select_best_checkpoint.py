@@ -9,6 +9,7 @@ import json
 from ovd_prompt.third_party.open_groundingdino.util.utils import  BestMetricHolder
 import os
 from ovd_prompt.data.roboflow import download_many, get_dataset_key
+from ovd_prompt.checkpoints import load_checkpoint
 from ovd_prompt.models import build_model
 from groundingdino.util.utils import clean_state_dict
 from ovd_prompt.third_party.open_groundingdino.engine import evaluate
@@ -36,7 +37,7 @@ def load_model(args, checkpoint_paths = [], checkpoint_names = [], device: str =
     args.device = device
     model, criterion, postprocessors = build_model(args)
     for chk_path, chk_name in zip(checkpoint_paths, checkpoint_names):
-        chk = torch.load(chk_path, map_location="cpu")
+        chk = load_checkpoint(chk_path)
         print(chk.keys())
         if chk_name == "model":
             model.load_state_dict(clean_state_dict(chk[chk_name]), strict=False)
@@ -97,7 +98,7 @@ def main():
             checkpoint_names = ["model", "prompt_learner"]
             model, criterion, postprocessors = load_model(cfg, checkpoint_paths, checkpoint_names)
 
-            checkpoint = torch.load(os.path.join(output_dir, checkpoint_path), map_location="cpu")
+            checkpoint = load_checkpoint(os.path.join(output_dir, checkpoint_path))
             
             epoch = int(checkpoint_path.split(".")[-2][-4:])
             
@@ -115,7 +116,7 @@ def main():
         checkpoint_paths = [args.checkpoint_path, os.path.join(output_dir, f"prompt_checkpoint{best_epoch:04d}.pth")]
         checkpoint_names = ["model", "prompt_learner"]
         model, criterion, postprocessors = load_model(cfg, checkpoint_paths, checkpoint_names)
-        checkpoint = torch.load(checkpoint_paths[1], map_location="cpu")
+        checkpoint = load_checkpoint(checkpoint_paths[1])
         model.save(output_dir, best_epoch, None, None, args, name="prompt_learner", suffix="best")
 
 
