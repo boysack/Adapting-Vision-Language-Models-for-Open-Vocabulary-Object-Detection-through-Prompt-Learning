@@ -33,7 +33,7 @@ This repository contains the implementation of my Master's Thesis. The goal is t
 ├── configs/                 # One file per experiment, listed in configs/README.md
 ├── scripts/                 # Training, evaluation and visualization
 ├── docs/results.md          # Results of all runs, and on each dataset
-├── notebooks/               # Qualitative results
+├── notebooks/               # Qualitative results, and retraining on Kaggle
 └── baselines/yoloe/         # Evaluation of YOLOE, the alternative starting point
 ```
 
@@ -113,6 +113,23 @@ python scripts/evaluate.py \
 ```
 
 The metrics of each dataset, and their average, are saved in `results/valid/_mtr-<experiment name>.csv`.
+
+### 5. Retraining the best configuration
+```bash
+export ROBOFLOW_API_KEY=<your key>
+python scripts/reproduce.py
+```
+
+This trains the best LoCoOp configuration on each dataset, and saves the prompts, the selected images and the scores in `prompts/locoop_8shots/`. The original training took about 20 hours in total, so the script can be stopped and started again, or limited to some datasets with `--datasets`. [`reproduce_on_kaggle.ipynb`](notebooks/reproduce_on_kaggle.ipynb) runs it on Kaggle.
+
+To evaluate the saved prompts:
+```bash
+python scripts/evaluate.py \
+  -c configs/locoop/after_text_csc_8shots.py \
+  -p weights/groundingdino_swinb_cogcoor.pth \
+  -e locoop_8shots-0 \
+  --prompts_folder prompts/locoop_8shots
+```
 
 ## 📊 Results
 

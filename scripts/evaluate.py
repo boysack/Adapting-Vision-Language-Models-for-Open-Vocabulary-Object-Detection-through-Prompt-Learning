@@ -30,6 +30,7 @@ def get_args_parser():
     parser.add_argument("--checkpoint_path", "-p", type=str, required=True, help="path to checkpoint file")
     parser.add_argument("--experiment_name", "-e", type=str, required=True, help="experiment name, used to retrieve path")
     parser.add_argument("--prompt_checkpoint_name", type=str, default="")
+    parser.add_argument("--prompts_folder", type=str, default="", help="folder with one trained prompt per dataset, named <dataset>.pth")
     
 
     parser.add_argument("--device", type=str, default="cuda", help="running device (default: cuda)")
@@ -90,6 +91,9 @@ def evaluation_loop(args, datasets_base_folder, dataset_folder_name, output_base
     if getattr(cfg, "text_enc_tuning", False):
         checkpoint_names.append("learnable_parameter_wrapper")
         checkpoint_paths.append(os.path.join(output_base_folder, dataset_folder_name, args.experiment_name, "learnable_checkpoint_best.pth"))
+    elif args.prompts_folder:
+        checkpoint_paths.append(os.path.join(args.prompts_folder, f"{dataset_folder_name}.pth"))
+        checkpoint_names.append("prompt_learner")
     elif args.prompt_checkpoint_name:
         checkpoint_paths.append(os.path.join(output_base_folder, dataset_folder_name, args.experiment_name, args.prompt_checkpoint_name))
         checkpoint_names.append("prompt_learner")
