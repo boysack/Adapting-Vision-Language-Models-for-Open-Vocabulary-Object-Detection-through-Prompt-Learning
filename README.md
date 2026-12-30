@@ -69,7 +69,11 @@ pip install -c constraints.txt -e .
 
 [`constraints.txt`](constraints.txt) lists the exact versions the code was tested with. Newer major versions of some packages, such as `transformers` 5, do not work.
 
-If the GroundingDINO build fails, see the instructions in its official repository.
+GroundingDINO compiles one operation for the GPU, which needs a CUDA compiler of the same major version as PyTorch. If the build fails, or no compiler is available, skip this step by hiding the GPU during the installation. The code then uses the PyTorch version of the operation:
+
+```bash
+CUDA_VISIBLE_DEVICES="" pip install -c constraints.txt --no-build-isolation git+https://github.com/IDEA-Research/GroundingDINO.git@856dde20aee659246248e20734ef9ba5214f5e44
+```
 
 ### 2. Weights and datasets
 ```bash

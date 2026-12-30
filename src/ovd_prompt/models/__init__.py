@@ -2,8 +2,11 @@
 from groundingdino.models.registry import MODULE_BUILD_FUNCS
 
 # Importing these modules registers "groundingdinocoop" and "groundingdinolocoop".
+from .deformable_attention import use_pytorch_if_not_compiled
 from .groundingdino_coop import PostProcess, build_groundingdinocoop
 from .groundingdino_locoop import build_groundingdinolocoop
+
+use_pytorch_if_not_compiled()
 
 
 def build_model(args):

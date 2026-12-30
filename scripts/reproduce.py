@@ -9,7 +9,6 @@ skipped, so the script can be stopped and started again. It writes to --prompts_
 """
 import argparse
 import csv
-import importlib.util
 import json
 import os
 import subprocess
@@ -138,11 +137,8 @@ def main():
 
     if not Path(args.weights).exists():
         sys.exit(f"{args.weights} not found, see the README to download it.")
-    if args.device.startswith("cuda"):
-        if not torch.cuda.is_available():
-            sys.exit("No GPU found.")
-        if importlib.util.find_spec("groundingdino._C") is None:
-            sys.exit("GroundingDINO was installed without its GPU code. Set CUDA_HOME to the CUDA folder and reinstall it.")
+    if args.device.startswith("cuda") and not torch.cuda.is_available():
+        sys.exit("No GPU found.")
 
     prompts = Path(args.prompts_folder)
     prompts.mkdir(parents=True, exist_ok=True)
