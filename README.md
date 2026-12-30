@@ -32,6 +32,7 @@ This repository contains the implementation of my Master's Thesis. The goal is t
 │   └── third_party/         # Training utilities from Open-GroundingDino
 ├── configs/                 # One file per experiment, listed in configs/README.md
 ├── scripts/                 # Training, evaluation and visualization
+├── docs/results.md          # Results of all runs, and on each dataset
 ├── notebooks/               # Qualitative results
 └── baselines/yoloe/         # Evaluation of YOLOE, the alternative starting point
 ```
@@ -115,12 +116,17 @@ The metrics of each dataset, and their average, are saved in `results/valid/_mtr
 
 ## 📊 Results
 
-Our prompt-based approaches consistently outperform the standard zero-shot baseline in few-shot scenarios.
+With 8 shots, prompt learning more than doubles the average precision of the zero-shot baseline, and improves it on 19 of the 20 datasets.
 
-| Method                  | Shots | mAP (avg) |
-| -                       | -     | -         |
-| Baseline (Zero-Shot)    | 0     | 17.63     |
-| Prompt Learning (Ours)  | 8     | __39.75__     |
+| Method               | Shots | mAP (avg) | Config |
+| -                    | -     | -         | -      |
+| Baseline (Zero-Shot) | 0     | 17.63     | [`baseline/groundingdino_swinb.py`](configs/baseline/groundingdino_swinb.py) |
+| CoOp                 | 8     | 37.77     | [`coop/after_text_csc.py`](configs/coop/after_text_csc.py) with `shots = 8` and `epochs = 100` |
+| LoCoOp               | 8     | __38.11__ | [`locoop/after_text_csc_8shots.py`](configs/locoop/after_text_csc_8shots.py) |
+
+> **Correction:** the thesis reports 39.75 mAP for the best LoCoOp run. That average left out two of the 20 datasets by mistake; the average over all 20 is 38.11. The other LoCoOp averages are affected in the same way. The results of the individual datasets are unchanged.
+
+All runs, and the results on each dataset, are in [`docs/results.md`](docs/results.md).
 
 <!-- <div style="text-align: center;">
   <img
