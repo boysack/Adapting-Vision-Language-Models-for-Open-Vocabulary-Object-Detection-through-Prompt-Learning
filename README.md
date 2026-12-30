@@ -124,7 +124,7 @@ export ROBOFLOW_API_KEY=<your key>
 python scripts/reproduce.py
 ```
 
-This trains the best LoCoOp configuration on each dataset, and saves the prompts, the selected images and the scores in `prompts/locoop_8shots/`. The original training took about 20 hours in total, so the script can be stopped and started again, or limited to some datasets with `--datasets`. [`reproduce_on_kaggle.ipynb`](notebooks/reproduce_on_kaggle.ipynb) runs it on Kaggle.
+This trains the best LoCoOp configuration on each dataset, and saves the prompts, the selected images and the scores in `prompts/locoop_8shots/`. The original training took about 20 hours in total, so the script can be stopped and started again, or limited to some datasets with `--datasets`. With `--gpus 0 1`, two datasets are trained at the same time. [`reproduce_on_kaggle.ipynb`](notebooks/reproduce_on_kaggle.ipynb) runs it on Kaggle.
 
 To evaluate the saved prompts:
 ```bash
