@@ -1,7 +1,5 @@
 # Settings of the best result in docs/results.md: LoCoOp, 8 shots, separate 8-token context per class, 38.11 mAP.
-# Reconstructed from the results table, because the original config was not kept. Two settings are uncertain:
-#   - locoop_weight was not recorded; the value of after_text.py is used
-#   - warmup_epochs was recorded as 1, while after_text.py uses 10; the recorded value is used
+# They match the configuration logged by Weights & Biases for the original run (commit 10274ef, seed 42).
 batch_size = 4 # should be divisible by nshots
 modelname = "groundingdinolocoop"
 backbone = "swin_B_384_22k"
@@ -183,7 +181,7 @@ model_desc = (
 )
 
 unfreeze_keywords = ["prompt_learner", "ctx", "learnable_parameter_wrapper"]
-warmup_epochs = 1
+warmup_epochs = 10
 
 eval_log_step = 1
 

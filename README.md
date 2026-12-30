@@ -121,7 +121,7 @@ With 8 shots, prompt learning more than doubles the average precision of the zer
 | Method               | Shots | mAP (avg) | Config |
 | -                    | -     | -         | -      |
 | Baseline (Zero-Shot) | 0     | 17.63     | [`baseline/groundingdino_swinb.py`](configs/baseline/groundingdino_swinb.py) |
-| CoOp                 | 8     | 37.77     | [`coop/after_text_csc.py`](configs/coop/after_text_csc.py) with `shots = 8` and `epochs = 100` |
+| CoOp                 | 8     | 37.77     | [`coop/after_text_csc.py`](configs/coop/after_text_csc.py) with `shots = 8`, `epochs = 100` and `eval_log_step = 1` |
 | LoCoOp               | 8     | __38.11__ | [`locoop/after_text_csc_8shots.py`](configs/locoop/after_text_csc_8shots.py) |
 
 > **Correction:** the thesis reports 39.75 mAP for the best LoCoOp run. That average left out two of the 20 datasets by mistake; the average over all 20 is 38.11. The other LoCoOp averages are affected in the same way. The results of the individual datasets are unchanged.

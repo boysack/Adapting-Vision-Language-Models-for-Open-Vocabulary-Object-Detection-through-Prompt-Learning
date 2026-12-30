@@ -17,5 +17,5 @@ All configs use GroundingDINO with a Swin-B backbone. Unless noted, they use 4 s
 | `coop/wo_bbox_giou.py` | No box losses, and not used for matching either |
 | `coop/after_text_enc_output_tuning.py` | Tunes the text encoder output directly instead of learning a prompt |
 | `locoop/after_text.py`, `locoop/before_text.py` | CoOp plus the LoCoOp regularisation loss |
-| `locoop/after_text_csc_8shots.py` | LoCoOp after text, 8 shots, separate 8-token context per class. Best result; reconstructed, see the comments in the file |
+| `locoop/after_text_csc_8shots.py` | LoCoOp after text, 8 shots, separate 8-token context per class. Best result |
 | `locoop/text_enc_tuning.py` | Text encoder output tuning plus the LoCoOp loss |

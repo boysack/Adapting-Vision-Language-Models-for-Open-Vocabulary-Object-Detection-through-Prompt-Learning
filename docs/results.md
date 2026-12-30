@@ -38,7 +38,7 @@ Prompts are added after the text encoder. *Shared* context means that all classe
 
 The two *first version* runs selected one annotation per image and used an earlier classification loss (`cls_loss_wrong` in the configs). With the smaller Swin-T backbone, the zero-shot mAP is 13.62.
 
-The 10-shot run was evaluated every 5 epochs instead of every epoch. The original table records 1 warm-up epoch for all trained runs, while some of the configs use 10.
+The settings of the best CoOp and LoCoOp runs were checked against the original Weights & Biases logs. All trained runs except the *first version* ones used 10 warm-up epochs and seed 42. The checkpoint was chosen among all epochs, or among every fifth epoch for the 10-shot run and the 4-shot runs with 8 tokens per class.
 
 Each setting has a single value in the original results, so small differences, such as LoCoOp and CoOp at 8 shots, may be random variation.
 
