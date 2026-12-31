@@ -49,7 +49,10 @@ def get_args():
 
 def run(command, log_path, gpu):
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    env = os.environ if gpu is None else {**os.environ, "CUDA_VISIBLE_DEVICES": gpu}
+    # reduces memory fragmentation, which makes some datasets run out of memory on 16 GB GPUs
+    env = {"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True", **os.environ}
+    if gpu is not None:
+        env["CUDA_VISIBLE_DEVICES"] = gpu
     with open(log_path, "w") as log:
         code = subprocess.run([sys.executable, *map(str, command)], stdout=log, stderr=subprocess.STDOUT, env=env).returncode
     if code != 0:
