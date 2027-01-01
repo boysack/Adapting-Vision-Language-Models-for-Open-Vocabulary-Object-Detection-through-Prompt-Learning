@@ -2,6 +2,38 @@
 
 Average precision (AP, IoU 0.50 to 0.95, in %) on the 20 datasets of Roboflow 20VL-FSOD. *mAP* is the average over the 20 datasets.
 
+## Test results
+
+All other results on this page use the validation images, which were also used to select the checkpoints. Here the zero-shot baseline and the prompts in [`prompts/locoop_8shots`](../prompts/locoop_8shots) are evaluated on the **test** images, which were not used for training or selection. The prompts were chosen before this evaluation, and were evaluated on the test images only once.
+
+| Dataset | Validation images | Test images | Zero-shot, validation | LoCoOp, validation | Zero-shot, test | LoCoOp, test |
+|---|---|---|---|---|---|---|
+| `x-ray-id-zfisb-fsod-dyjv-1` | 35 | 385 | 0.01 | 9.80 | 0.04 | **32.43** |
+| `aquarium-combined-fsod-gjvb-2` | 38 | 65 | 51.46 | 63.09 | 48.38 | **52.19** |
+| `flir-camera-objects-fsod-tdqp-1` | 30 | 500 | 30.64 | 29.20 | **32.58** | 23.13 |
+| `gwhd2021-fsod-atsv-2` | 4 | 500 | 1.89 | 26.07 | 13.52 | **18.22** |
+| `new-defects-in-wood-uewd1-fsod-tffp-1` | 38 | 128 | 14.99 | 35.74 | 11.15 | **25.49** |
+| `the-dreidel-project-anzyr-fsod-zejm-2` | 48 | 54 | 14.45 | 51.57 | 18.23 | **48.09** |
+| `actions-zzid2-zb1hq-fsod-amih-1` | 56 | 409 | 2.86 | 25.78 | 3.30 | **25.04** |
+| `wildfire-smoke-fsod-myxt-1` | 10 | 75 | 52.61 | 62.70 | **44.76** | 44.68 |
+| `soda-bottles-fsod-haga-1` | 8 | 226 | 27.01 | 45.69 | 11.07 | **32.05** |
+| `lacrosse-object-detection-fsod-uxkt-1` | 29 | 50 | 10.40 | 26.75 | 11.25 | **33.57** |
+| `recode-waste-czvmg-fsod-yxsw-1` | 26 | 251 | 7.45 | 28.38 | 26.42 | **41.51** |
+| `trail-camera-fsod-egos-1` | 17 | 132 | 62.74 | 76.91 | 60.25 | **69.42** |
+| `defect-detection-yjplx-fxobh-fsod-amdi-1` | 31 | 188 | 6.89 | 37.68 | 6.50 | **49.34** |
+| `wb-prova-stqnm-fsod-rbvg-2` | 26 | 146 | 24.53 | 61.69 | 27.48 | **53.14** |
+| `orionproducts-vtl2z-fsod-puhv-2` | 32 | 59 | 0.49 | 31.14 | 0.37 | **31.55** |
+| `water-meter-jbktv-7vz5k-fsod-ftoz-1` | 61 | 70 | 2.20 | 15.40 | 7.26 | **36.25** |
+| `paper-parts-fsod-rmrg-1` | 175 | 500 | 2.71 | 30.49 | 2.82 | **37.14** |
+| `aerial-airport-7ap9o-fsod-ddgc-1` | 3 | 34 | 36.40 | 42.47 | 35.12 | **40.21** |
+| `dentalai-i4clz-fsod-fsuo-1` | 21 | 128 | 0.40 | 21.21 | 0.25 | **11.24** |
+| `all-elements-fsod-mebv-1` | 51 | 70 | 2.25 | 23.35 | 10.77 | **29.50** |
+| **Average** | | | 17.62 | 37.26 | 18.58 | **36.71** |
+
+- On the test images the prompts about double the average of the baseline, and improve it on 18 of the 20 datasets. They are worse on `flir-camera-objects`, and equivalent on `wildfire-smoke`.
+- The results of single datasets can differ a lot between the two splits. Some validation splits are very small: 3 images for `aerial-airport` and 4 for `gwhd2021`.
+- CoOp could not be evaluated on the test images, because its prompts were not kept.
+
 ## Correction to the thesis
 
 The LoCoOp averages reported in the thesis left out the last two datasets (`dentalai` and `all-elements`) by mistake. The averages below cover all 20 datasets, so they are lower than in the thesis: the best run has 38.11 mAP instead of 39.75. The results of the individual datasets and the averages of the other methods are unchanged.

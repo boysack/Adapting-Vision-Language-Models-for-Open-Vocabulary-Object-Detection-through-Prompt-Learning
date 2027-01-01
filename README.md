@@ -140,9 +140,20 @@ Add `--split test` to use the test images, which were not used to select the pro
 
 ## 📊 Results
 
-With 8 shots, prompt learning more than doubles the average precision of the zero-shot baseline, and improves it on 19 of the 20 datasets.
+With 8 shots, prompt learning about doubles the average precision of the zero-shot baseline. On the test images of the 20 datasets, which were not used to train or select the prompts:
 
-| Method               | Shots | mAP (avg) | Config |
+| Method               | Shots | Test mAP (avg) | Datasets improved |
+| -                    | -     | -              | -                 |
+| Baseline (Zero-Shot) | 0     | 18.58          | -                 |
+| LoCoOp               | 8     | __36.71__      | 18 of 20          |
+
+These are the results of the prompts in [`prompts/locoop_8shots`](prompts/locoop_8shots).
+
+### Validation results
+
+The experiments of the thesis were evaluated on the validation images, which were also used to select the checkpoints:
+
+| Method               | Shots | Validation mAP (avg) | Config |
 | -                    | -     | -         | -      |
 | Baseline (Zero-Shot) | 0     | 17.63     | [`baseline/groundingdino_swinb.py`](configs/baseline/groundingdino_swinb.py) |
 | CoOp                 | 8     | 37.77     | [`coop/after_text_csc.py`](configs/coop/after_text_csc.py) with `shots = 8`, `epochs = 100` and `eval_log_step = 1` |
@@ -150,9 +161,7 @@ With 8 shots, prompt learning more than doubles the average precision of the zer
 
 > **Correction:** the thesis reports 39.75 mAP for the best LoCoOp run. That average left out two of the 20 datasets by mistake; the average over all 20 is 38.11. The other LoCoOp averages are affected in the same way. The results of the individual datasets are unchanged.
 
-The prompts of the thesis were not kept, so the best LoCoOp configuration was trained again with the same settings. The new prompts, included in [`prompts/locoop_8shots`](prompts/locoop_8shots), reach **37.26 mAP**.
-
-In all runs, the checkpoint was selected on the same validation split used to report the results, which favours the reported values.
+The prompts of the thesis were not kept, so the best LoCoOp configuration was trained again with the same settings. The new prompts reach 37.26 mAP on the validation images.
 
 All runs, and the results on each dataset, are in [`docs/results.md`](docs/results.md).
 
