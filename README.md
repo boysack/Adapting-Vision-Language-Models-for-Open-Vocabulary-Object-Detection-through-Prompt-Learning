@@ -33,6 +33,7 @@ This repository contains the implementation of my Master's Thesis. The goal is t
 ├── configs/                 # One file per experiment, listed in configs/README.md
 ├── scripts/                 # Training, evaluation and visualization
 ├── docs/results.md          # Results of all runs, and on each dataset
+├── prompts/locoop_8shots/   # Trained prompts, selected images and scores
 ├── notebooks/               # Qualitative results, and retraining on Kaggle
 └── baselines/yoloe/         # Evaluation of YOLOE, the alternative starting point
 ```
@@ -126,7 +127,7 @@ python scripts/reproduce.py
 
 This trains the best LoCoOp configuration on each dataset, and saves the prompts, the selected images and the scores in `prompts/locoop_8shots/`. The original training took about 20 hours in total, so the script can be stopped and started again, or limited to some datasets with `--datasets`. With `--gpus 0 1`, two datasets are trained at the same time. [`reproduce_on_kaggle.ipynb`](notebooks/reproduce_on_kaggle.ipynb) runs it on Kaggle.
 
-To evaluate the saved prompts:
+The prompts obtained in this way are already included, so the best configuration can be evaluated without training:
 ```bash
 python scripts/evaluate.py \
   -c configs/locoop/after_text_csc_8shots.py \
@@ -146,6 +147,10 @@ With 8 shots, prompt learning more than doubles the average precision of the zer
 | LoCoOp               | 8     | __38.11__ | [`locoop/after_text_csc_8shots.py`](configs/locoop/after_text_csc_8shots.py) |
 
 > **Correction:** the thesis reports 39.75 mAP for the best LoCoOp run. That average left out two of the 20 datasets by mistake; the average over all 20 is 38.11. The other LoCoOp averages are affected in the same way. The results of the individual datasets are unchanged.
+
+The prompts of the thesis were not kept, so the best LoCoOp configuration was trained again with the same settings. The new prompts, included in [`prompts/locoop_8shots`](prompts/locoop_8shots), reach **37.26 mAP**.
+
+In all runs, the checkpoint was selected on the same validation split used to report the results, which favours the reported values.
 
 All runs, and the results on each dataset, are in [`docs/results.md`](docs/results.md).
 

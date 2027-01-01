@@ -84,3 +84,37 @@ The best run of each method, both with 8 shots and 8 context tokens per class. L
 | `dentalai-i4clz-fsod-fsuo-1` | 0.41 | **21.44** | 21.37 |
 | `all-elements-fsod-mebv-1` | 2.29 | **25.48** | 25.20 |
 | **Average** | 17.63 | 37.77 | 38.11 |
+
+## Retraining with the published prompts
+
+The prompts trained for the thesis were not kept. In December 2026 the best LoCoOp configuration was trained again on all 20 datasets, with the same settings and seed, and the new prompts are in [`prompts/locoop_8shots`](../prompts/locoop_8shots) with the images selected for training. **They are not the prompts used in the thesis.**
+
+*Best* is the checkpoint with the highest AP among all epochs, as in the thesis. *Last* is the checkpoint of the last epoch.
+
+| Dataset | Zero-shot, thesis | Zero-shot, new | Best, thesis | Best, new | Last, thesis | Last, new |
+|---|---|---|---|---|---|---|
+| `x-ray-id-zfisb-fsod-dyjv-1` | 0.01 | 0.01 | 11.65 | 9.80 | 9.83 | 8.59 |
+| `aquarium-combined-fsod-gjvb-2` | 51.42 | 51.46 | 62.38 | 63.09 | 55.33 | 55.21 |
+| `flir-camera-objects-fsod-tdqp-1` | 31.00 | 30.64 | 27.33 | 29.20 | 24.90 | 25.60 |
+| `gwhd2021-fsod-atsv-2` | 1.85 | 1.89 | 31.73 | 26.07 | 25.17 | 18.69 |
+| `new-defects-in-wood-uewd1-fsod-tffp-1` | 15.14 | 14.99 | 35.71 | 35.74 | 32.49 | 32.88 |
+| `the-dreidel-project-anzyr-fsod-zejm-2` | 14.45 | 14.45 | 51.44 | 51.57 | 44.64 | 48.15 |
+| `actions-zzid2-zb1hq-fsod-amih-1` | 2.80 | 2.86 | 22.46 | 25.78 | 19.91 | 23.94 |
+| `wildfire-smoke-fsod-myxt-1` | 52.61 | 52.61 | 61.56 | 62.70 | 58.94 | 59.03 |
+| `soda-bottles-fsod-haga-1` | 27.13 | 27.01 | 42.71 | 45.69 | 39.79 | 39.60 |
+| `lacrosse-object-detection-fsod-uxkt-1` | 10.40 | 10.40 | 25.59 | 26.75 | 24.65 | 24.38 |
+| `recode-waste-czvmg-fsod-yxsw-1` | 7.46 | 7.45 | 26.19 | 28.38 | 23.66 | 26.37 |
+| `trail-camera-fsod-egos-1` | 62.49 | 62.74 | 77.87 | 76.91 | 77.62 | 75.52 |
+| `defect-detection-yjplx-fxobh-fsod-amdi-1` | 6.87 | 6.89 | 38.94 | 37.68 | 37.61 | 31.86 |
+| `wb-prova-stqnm-fsod-rbvg-2` | 24.53 | 24.53 | 70.45 | 61.69 | 66.49 | 55.78 |
+| `orionproducts-vtl2z-fsod-puhv-2` | 0.50 | 0.49 | 36.04 | 31.14 | 36.17 | 29.20 |
+| `water-meter-jbktv-7vz5k-fsod-ftoz-1` | 2.19 | 2.20 | 18.20 | 15.40 | 14.23 | 12.28 |
+| `paper-parts-fsod-rmrg-1` | 2.70 | 2.71 | 31.50 | 30.49 | 31.09 | 30.16 |
+| `aerial-airport-7ap9o-fsod-ddgc-1` | 36.42 | 36.40 | 43.81 | 42.47 | 42.22 | 40.88 |
+| `dentalai-i4clz-fsod-fsuo-1` | 0.41 | 0.40 | 21.37 | 21.21 | 17.30 | 20.13 |
+| `all-elements-fsod-mebv-1` | 2.29 | 2.25 | 25.20 | 23.35 | 20.69 | 18.28 |
+| **Average** | **17.63** | **17.62** | **38.11** | **37.26** | **35.14** | **33.83** |
+
+- The best checkpoint is selected on the same validation images used to report the AP, which favours it: the last epoch is about 3 points lower.
+- On average, the new prompts are 0.85 points below the thesis at the best epoch (standard error over the datasets: 0.67) and 1.31 points below at the last one (0.84). Some datasets differ much more, up to 8.8 points at the best epoch for `wb-prova`.
+- The original run trained all datasets one after the other in the same process, on a different GPU and with the compiled GroundingDINO operation. Here each dataset starts from the seed, on a Tesla T4 and with the PyTorch version of that operation. The differences come from a single run, so they have not been attributed to a cause.
