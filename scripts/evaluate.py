@@ -31,6 +31,7 @@ def get_args_parser():
     parser.add_argument("--experiment_name", "-e", type=str, required=True, help="experiment name, used to retrieve path")
     parser.add_argument("--prompt_checkpoint_name", type=str, default="")
     parser.add_argument("--prompts_folder", type=str, default="", help="folder with one trained prompt per dataset, named <dataset>.pth")
+    parser.add_argument("--split", choices=["valid", "test"], default="valid", help="images used for the evaluation")
     
 
     parser.add_argument("--device", type=str, default="cuda", help="running device (default: cuda)")
@@ -171,14 +172,15 @@ def main(args):
     classes = {}
     for dataset in datasets:
         args.dataset_path = os.path.join(args.datasets_path, get_dataset_key(dataset))
-        classes[get_dataset_key(dataset)] = evaluation_loop(args, args.datasets_path, get_dataset_key(dataset), args.output_base_folder)
+        classes[get_dataset_key(dataset)] = evaluation_loop(args, args.datasets_path, get_dataset_key(dataset), args.output_base_folder, args.split)
     
     coco_evals = evaluate_many(
         datasets_info=datasets, 
         datasets_base_folder=args.datasets_path, 
         output_base_folder=args.output_base_folder,
         experiment_name=args.experiment_name,
-        classes=classes
+        classes=classes,
+        split=args.split
     )
 
     save_metrics_csv_many(
@@ -186,6 +188,7 @@ def main(args):
         base_folder=args.output_base_folder, 
         coco_evals=coco_evals, 
         args=args, 
+        split=args.split,
         vp=False,
         mtr_name="-".join(args.experiment_name.split("-")[:-1]),
         run_number=int(args.experiment_name.split("-")[-1]),

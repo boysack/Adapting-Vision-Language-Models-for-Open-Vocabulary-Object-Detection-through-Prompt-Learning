@@ -25,7 +25,7 @@ This repository contains the implementation of my Master's Thesis. The goal is t
 ## 📂 Repository Structure
 
 ```
-├── src/ovd_prompt/          # The thesis code
+├── src/ovd_prompt/          # Source code
 │   ├── models/              # CoOp and LoCoOp versions of GroundingDINO
 │   ├── data/                # Dataset download and n-shot image selection
 │   ├── evaluation/          # COCO metrics, per dataset and per class
@@ -34,7 +34,7 @@ This repository contains the implementation of my Master's Thesis. The goal is t
 ├── scripts/                 # Training, evaluation and visualization
 ├── docs/results.md          # Results of all runs, and on each dataset
 ├── prompts/locoop_8shots/   # Trained prompts, selected images and scores
-├── notebooks/               # Qualitative results, and retraining on Kaggle
+├── notebooks/               # Qualitative results, training and evaluation on Kaggle
 └── baselines/yoloe/         # Evaluation of YOLOE, the alternative starting point
 ```
 
@@ -135,6 +135,8 @@ python scripts/evaluate.py \
   -e locoop_8shots-0 \
   --prompts_folder prompts/locoop_8shots
 ```
+
+Add `--split test` to use the test images, which were not used to select the prompts. [`evaluate_on_kaggle.ipynb`](notebooks/evaluate_on_kaggle.ipynb) runs both evaluations on Kaggle.
 
 ## 📊 Results
 
